@@ -71,6 +71,13 @@
       "when": 1795895640298,
       "tag": "0009_scanner_suite",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "6",
+      "when": 1795902367590,
+      "tag": "0010_byo_sandbox",
+      "breakpoints": true
     }
   ]
 }

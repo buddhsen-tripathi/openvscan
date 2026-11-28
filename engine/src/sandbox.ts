@@ -1,7 +1,10 @@
 import { Files, SandboxFileError } from "@cloudflare/sandbox";
 import { DurableObject } from "cloudflare:workers";
 import { type Box, type ExecOptions, type ExecResult, OUTPUT_CAP, sandboxConfig, type TaskState } from "./box";
-import { DaytonaBox, daytonaSettings } from "./daytona";
+import { openSecret } from "@openvscan/core";
+import { eq } from "drizzle-orm";
+import { DaytonaBox, daytonaSettings, userDaytonaSettings } from "./daytona";
+import { getDb, schema } from "./db";
 import type { EgressPolicy } from "./outbound";
 
 /**
@@ -54,12 +57,29 @@ export function cloudflareBox(env: Env, name: string): Box {
   };
 }
 
+export interface RunBoxes {
+  scan: Box;
+  agent: Box;
+  all: Box[];
+}
+
 /**
  * The sandboxes of one run: `scan` for checkout and scanners, `agent` for
  * the AI review. They are the same sandbox except in Daytona's hybrid mode,
- * where scanners run on Daytona and the agent on Cloudflare.
+ * where scanners run on Daytona and the agent on Cloudflare. A run marked
+ * `user_daytona` uses the repository owner's own Daytona account that way.
  */
-export function runBoxes(env: Env, runId: string): { scan: Box; agent: Box; all: Box[] } {
+export async function runBoxes(env: Env, runId: string): Promise<RunBoxes> {
+  const run = await getDb(env).query.run.findFirst({
+    where: eq(schema.run.id, runId),
+    columns: { sandbox: true },
+    with: { repository: { columns: { userId: true } } },
+  });
+  if (run?.sandbox === "user_daytona") {
+    const daytona = new DaytonaBox(userDaytonaSettings(env, await userDaytonaKey(env, run.repository.userId)), runId);
+    const cf = cloudflareBox(env, runId);
+    return { scan: daytona, agent: cf, all: [daytona, cf] };
+  }
   const cfg = sandboxConfig(env);
   if (cfg.provider === "cloudflare") {
     const box = cloudflareBox(env, runId);
@@ -69,6 +89,17 @@ export function runBoxes(env: Env, runId: string): { scan: Box; agent: Box; all:
   if (cfg.mode === "full") return { scan: daytona, agent: daytona, all: [daytona] };
   const cf = cloudflareBox(env, runId);
   return { scan: daytona, agent: cf, all: [daytona, cf] };
+}
+
+/** The Daytona API key a user saved in Settings, decrypted. */
+export async function userDaytonaKey(env: Env, userId: string): Promise<string> {
+  const account = await getDb(env).query.sandboxAccount.findFirst({
+    where: eq(schema.sandboxAccount.userId, userId),
+  });
+  if (!account) {
+    throw new Error("The repository owner removed their Daytona key. Run the review again to use the hosted sandboxes.");
+  }
+  return openSecret(env.CREDENTIALS_KEY, account, account.id);
 }
 
 export class ScanSandbox extends DurableObject<Env> {

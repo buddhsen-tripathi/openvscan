@@ -1,4 +1,4 @@
-import { CREDENTIAL_INFO, type CredentialKind } from "@openvscan/core";
+import { CREDENTIAL_INFO, type CredentialKind, type SandboxStatus } from "@openvscan/core";
 import {
   type Box,
   type ExecOptions,
@@ -51,6 +51,109 @@ export function daytonaSettings(env: {
     target: env.DAYTONA_TARGET || undefined,
     full: (env.DAYTONA_MODE ?? "").trim().toLowerCase() === "full",
   };
+}
+
+/**
+ * A user's own Daytona account, from the key they saved in Settings. Always
+ * hybrid: checkout and scanners run there, the AI step on Cloudflare. That
+ * works on every Daytona tier and keeps their model credential out of it.
+ */
+export function userDaytonaSettings(
+  env: { DAYTONA_API_URL?: string; USER_SANDBOX_IMAGE?: string },
+  apiKey: string,
+): DaytonaSettings {
+  return {
+    apiUrl: (env.DAYTONA_API_URL || "https://app.daytona.io/api").replace(/\/+$/, ""),
+    apiKey,
+    snapshot: userSnapshotName(userSandboxImage(env)),
+    full: false,
+  };
+}
+
+/** The public review image that users' Daytona organizations pull. */
+export function userSandboxImage(env: { USER_SANDBOX_IMAGE?: string }): string {
+  const image = (env.USER_SANDBOX_IMAGE ?? "").trim();
+  if (!image) {
+    throw new Error("USER_SANDBOX_IMAGE is not set on the engine, so reviews can't run in your own Daytona account");
+  }
+  return image;
+}
+
+/**
+ * Snapshot name for an image, one per image version, so an engine update
+ * that changes the image gets a new snapshot instead of a stale one.
+ */
+export function userSnapshotName(image: string): string {
+  const ref = image.slice(image.lastIndexOf("/") + 1);
+  const at = ref.indexOf("@");
+  const colon = ref.indexOf(":");
+  const version = at >= 0 ? ref.slice(at + 1).replace(/^sha256:/, "").slice(0, 12) : colon >= 0 ? ref.slice(colon + 1) : "";
+  const clean = version.replace(/[^A-Za-z0-9._-]/g, "-").slice(0, 40);
+  return `openvscan-sandbox-${clean || "untagged"}`;
+}
+
+/** Resources of every sandbox created from the snapshot (as in scripts/daytona-snapshot.sh). */
+const SNAPSHOT_RESOURCES = { cpu: 2, memory: 4, disk: 10 };
+
+/** Daytona snapshot states that mean it's still on its way. */
+const SNAPSHOT_PENDING = new Set(["pending", "pulling", "building", "snapshotting", "removing"]);
+
+/**
+ * Make sure `image` exists as snapshot `name` in the key's organization:
+ * create it if missing, reactivate it if Daytona parked it (after two weeks
+ * unused). With `retry`, a failed snapshot is deleted and created again.
+ */
+export async function ensureSnapshot(
+  cfg: Pick<DaytonaSettings, "apiUrl" | "apiKey">,
+  image: string,
+  name: string,
+  retry = false,
+): Promise<SandboxStatus> {
+  const path = `/snapshots/${encodeURIComponent(name)}`;
+  const res = await daytonaApi(cfg, "GET", path, "snapshot lookup");
+  if (res.status !== 404) {
+    const snap = (await res.json()) as { state?: string; errorReason?: string | null };
+    const state = String(snap.state ?? "");
+    if (state === "active") return { state: "ready", error: null, keyRejected: false };
+    if (SNAPSHOT_PENDING.has(state)) return { state: "preparing", error: null, keyRejected: false };
+    if (state === "inactive") {
+      await daytonaApi(cfg, "POST", `${path}/activate`, "snapshot activate");
+      return { state: "preparing", error: null, keyRejected: false };
+    }
+    // error, build_failed
+    if (!retry) {
+      return { state: "failed", error: snap.errorReason || `Daytona reports the snapshot as ${state}`, keyRejected: false };
+    }
+    await daytonaApi(cfg, "DELETE", path, "snapshot delete");
+    return { state: "preparing", error: null, keyRejected: false };
+  }
+  await daytonaApi(cfg, "POST", "/snapshots", "snapshot create", {
+    name,
+    imageName: image,
+    entrypoint: ["sleep", "infinity"],
+    ...SNAPSHOT_RESOURCES,
+  });
+  return { state: "preparing", error: null, keyRejected: false };
+}
+
+/** One Daytona REST call. 404 is returned to the caller; other errors throw. */
+export async function daytonaApi(
+  cfg: Pick<DaytonaSettings, "apiUrl" | "apiKey">,
+  method: string,
+  path: string,
+  what: string,
+  body?: unknown,
+): Promise<Response> {
+  const res = await fetch(`${cfg.apiUrl}${path}`, {
+    method,
+    headers: {
+      authorization: `Bearer ${cfg.apiKey}`,
+      ...(body === undefined ? {} : { "content-type": "application/json" }),
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  if (!res.ok && res.status !== 404) throw new DaytonaError(res.status, what, await res.text());
+  return res;
 }
 
 /** Hosts each kind of credential is sent to, and the only ones reachable while the agent runs. */
@@ -131,7 +234,7 @@ interface SandboxInfo {
   errorReason?: string;
 }
 
-class DaytonaError extends Error {
+export class DaytonaError extends Error {
   constructor(
     readonly status: number,
     what: string,
@@ -164,17 +267,8 @@ export class DaytonaBox implements Box {
 
   /* --------------------------------- HTTP --------------------------------- */
 
-  private async api(method: string, path: string, what: string, body?: unknown): Promise<Response> {
-    const res = await fetch(`${this.cfg.apiUrl}${path}`, {
-      method,
-      headers: {
-        authorization: `Bearer ${this.cfg.apiKey}`,
-        ...(body === undefined ? {} : { "content-type": "application/json" }),
-      },
-      body: body === undefined ? undefined : JSON.stringify(body),
-    });
-    if (!res.ok && res.status !== 404) throw new DaytonaError(res.status, what, await res.text());
-    return res;
+  private api(method: string, path: string, what: string, body?: unknown): Promise<Response> {
+    return daytonaApi(this.cfg, method, path, what, body);
   }
 
   private async toolbox(path: string, what: string, init: RequestInit = {}): Promise<Response> {

@@ -15,6 +15,7 @@ import { createServerFn } from "@tanstack/react-start";
 import { and, asc, count, desc, eq, gte, inArray } from "drizzle-orm";
 import { getDb, schema } from "@/lib/db";
 import {
+  assertCanReview,
   cancelActiveRunsForPr,
   createAndStartRun,
   requestCancel,
@@ -176,6 +177,7 @@ export const rerun = createServerFn({ method: "POST" })
     const { repository: repo, pullRequest: pr } = original;
 
     if (pr) {
+      await assertCanReview(repo.userId);
       await cancelActiveRunsForPr(pr.id, "Superseded by a re-run");
       const runId = await createAndStartRun({
         repo,

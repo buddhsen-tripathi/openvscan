@@ -1,0 +1,73 @@
+# Publishes the review sandbox image (engine/container) to GitHub Container
+# Registry, for users who run reviews in their own Daytona account: the engine
+# has Daytona pull it as a snapshot in their organization.
+#
+# The tag is the git tree hash of engine/container (first 12 characters), so it
+# changes only when the image does. engine/scripts/deploy.sh computes the same
+# tag and sets USER_SANDBOX_IMAGE to it.
+#
+# The package must be public (Package settings → Change visibility) so
+# Daytona can pull it without credentials.
+name: Sandbox image
+
+on:
+  # Any branch: tags are content-addressed, and a push runs the workflow file
+  # from its own commit, so a branch can publish before it's merged.
+  push:
+    paths:
+      - engine/container/**
+      - .github/workflows/sandbox-image.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: sandbox-image
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Image name and tag
+        id: image
+        run: |
+          owner=$(printf '%s' "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')
+          tag=$(git rev-parse HEAD:engine/container | cut -c1-12)
+          echo "ref=ghcr.io/$owner/openvscan-sandbox:$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Skip if already published
+        id: exists
+        run: |
+          if docker manifest inspect "${{ steps.image.outputs.ref }}" >/dev/null 2>&1; then
+            echo "found=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        if: steps.exists.outputs.found != 'true'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        if: steps.exists.outputs.found != 'true'
+
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        if: steps.exists.outputs.found != 'true'
+        with:
+          context: engine/container
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.image.outputs.ref }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.description=OpenVScan review sandbox: scanners and coding-agent CLIs
+            org.opencontainers.image.licenses=AGPL-3.0-only

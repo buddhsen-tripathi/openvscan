@@ -129,6 +129,19 @@ OWNER/MEMBER/COLLABORATOR with push, or a bot) get scanners only, with
   anything over 60s runs detached via `task.sh` and is polled.
 - Snapshot: `engine/scripts/daytona-snapshot.sh` (same Dockerfile). Docs:
   `web/content/docs/daytona.mdx`.
+- Users' own Daytona keys (`sandbox_account`): with a weekly limit set
+  (`FREE_REVIEWS_PER_WEEK`, web), `createAndStartRun` marks a run
+  `sandbox = "user_daytona"` when the repo owner has a key whose snapshot
+  isn't `failed`; `runBoxes` then uses a hybrid `DaytonaBox` on their key.
+  `prepareUserSandbox` (`user-sandbox.ts`, RPC `prepareSandbox`) creates
+  snapshot `openvscan-sandbox-<tag>` in their org from the public GHCR image
+  `USER_SANDBOX_IMAGE` (`.github/workflows/sandbox-image.yml`, tag = first 12
+  of `git rev-parse HEAD:engine/container`, set by `engine/scripts/deploy.sh`);
+  the workflow waits on it in `sandbox:image:i` steps before checkout.
+- Weekly limit (`web/lib/quota.ts`): rolling 7 days per repo owner, counting
+  runs with `sandbox IS NULL`. Checked before superseded runs are cancelled
+  (webhook posts a neutral "Weekly review limit reached" check; comment
+  replies; manual/rerun throw `ReviewLimitError`). Unset = no limit.
 
 ### Auth and MCP (`web/lib/auth.ts`, `web/lib/github-account.ts`, `web/lib/mcp.ts`)
 
@@ -183,6 +196,8 @@ OWNER/MEMBER/COLLABORATOR with push, or a bot) get scanners only, with
     or `builtin:<slug>`.
   - `agent_credential`: one per (user, provider). Holds the ciphertext and IV;
     the row id is used as AAD.
+  - `sandbox_account`: one per user, their sealed Daytona key (AAD = row id)
+    and `snapshot_state` (`preparing` / `ready` / `failed`).
 - `skills.ts`:
   - `review_skill`: one user's skill (`name` unique per user,
     `description`, `body` without frontmatter, `source` paste/upload/url,
@@ -192,7 +207,8 @@ OWNER/MEMBER/COLLABORATOR with push, or a bot) get scanners only, with
 - `review.ts`:
   - `pull_request`: `paused` is set by the `pause` comment command
   - `run`: status, phase, conclusion, a policy snapshot (including
-    `skills`), AI summary and risk, counts, and GitHub ids
+    `skills`), AI summary and risk, counts, and GitHub ids. `sandbox` is
+    null (hosted, counts toward the limit) or `user_daytona`
   - `finding`: `source` is a scanner or `ai`. Also `in_diff`, `fingerprint`,
     `ai_verdict` and `ai_reasoning`.
   - `run_log`
@@ -270,6 +286,8 @@ OWNER/MEMBER/COLLABORATOR with push, or a bot) get scanners only, with
 | `web/lib/server.ts` | overview, runs, rerun/cancel, credentials server fns |
 | `web/lib/account-server.ts` | account page: profile, GitHub link/unlink, WorkOS sessions, delete account |
 | `web/lib/github-server.ts` | connect/list/configure repositories, manual run |
+| `web/lib/quota.ts` | weekly review limit (`reviewAllowance`, `limitMessage`) |
+| `web/lib/sandbox-server.ts` | Settings → Review limit: save/remove a Daytona key, follow its snapshot |
 | `web/lib/skills-server.ts` | review skills: list/get/save/delete, URL preview, repository selection checks |
 | `web/src/routes/api/github/webhook.ts` | `pull_request` (per-repo `review_trigger`), `issue_comment` (`@<app> review/pause/resume/help`, write access only), `check_run` (re-run), installation events |
 | `web/src/routes/api/github/setup.ts` | install callback (`syncInstallation`: personal owner or org admin only; first owner keeps it) |
@@ -303,6 +321,7 @@ pnpm run deploy           # engine, then web (`pnpm deploy` alone is a pnpm buil
   `github_account` tokens; rotating it signs everyone out.
 - **Secrets, web only:** `WORKOS_CLIENT_ID`, `WORKOS_API_KEY`, `GITHUB_APP_SLUG`,
   `GITHUB_WEBHOOK_SECRET`, `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`.
+  Optional `FREE_REVIEWS_PER_WEEK` (the hosted service sets 5).
 - **Web vars** (`web/wrangler.jsonc`): `VITE_APP_URL` (public origin),
   `WORKOS_AUTHKIT_DOMAIN` (MCP only; empty turns `/mcp`
   off).
@@ -317,7 +336,8 @@ pnpm run deploy           # engine, then web (`pnpm deploy` alone is a pnpm buil
   (fresh start).
 - **Engine vars** (`engine/wrangler.jsonc`): `APP_URL`, `SANDBOX_INSTANCE`
   (default `standard-2`), `DEV_ROUTES`, `SANDBOX_PROVIDER`, `DAYTONA_MODE`,
-  `DAYTONA_SNAPSHOT`, `DAYTONA_API_URL`, `DAYTONA_TARGET`. Optional secret
+  `DAYTONA_SNAPSHOT`, `DAYTONA_API_URL`, `DAYTONA_TARGET`,
+  `USER_SANDBOX_IMAGE` (set by `scripts/deploy.sh`). Optional secret
   `DAYTONA_API_KEY` (typed in `engine/src/env.d.ts`).
 - **GitHub App:**
   - Permissions: Checks rw, Pull requests rw, Contents r, Issues r (for the

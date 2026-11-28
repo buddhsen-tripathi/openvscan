@@ -249,7 +249,7 @@ pnpm --filter openvscan-engine run deploy
 pnpm --filter openvscan-web run deploy
 ```
 
-The web Worker's `deploy` script runs the build first. Always deploy the engine before the web Worker. See [Upgrading](/docs/upgrading).
+The web Worker's `deploy` script runs the build first. The engine's runs `engine/scripts/deploy.sh`, which also sets `USER_SANDBOX_IMAGE` to the review image for the current `engine/container/` (used only with a [review limit](/docs/configuration#review-limit)). Always deploy the engine before the web Worker. See [Upgrading](/docs/upgrading).
 
 ## Troubleshooting
 

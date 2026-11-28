@@ -83,7 +83,8 @@ import {
 } from "./report";
 import type { EgressPolicy } from "./outbound";
 import { type Box, CHECKOUT_MARKER } from "./box";
-import { runBoxes } from "./sandbox";
+import { type RunBoxes, runBoxes } from "./sandbox";
+import { prepareUserSandbox } from "./user-sandbox";
 import {
   capFindings,
   type NormalizedFinding,
@@ -103,6 +104,8 @@ interface ReviewParams {
 interface RunContext {
   runId: string;
   userId: string;
+  /** `user_daytona`: checkout and scanners run in the repository owner's Daytona account. */
+  sandbox: "user_daytona" | null;
   installationId: string;
   owner: string;
   repo: string;
@@ -129,6 +132,9 @@ interface RunContext {
 
 const AI_POLL_INTERVAL = "30 seconds";
 const AI_MAX_POLLS = 50; // ≈ 25 minutes
+/** Pulling the review image into a user's Daytona organization: ≈ 20 minutes at most. */
+const IMAGE_POLL_INTERVAL = "30 seconds";
+const IMAGE_MAX_POLLS = 40;
 const GH_RETRY = { retries: { limit: 3, delay: "10 seconds", backoff: "exponential" } } as const;
 
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e)).slice(0, 1000);
@@ -138,9 +144,16 @@ export class ReviewWorkflow extends WorkflowEntrypoint<Env, ReviewParams> {
     const { runId } = event.payload;
     const env = this.env;
     // Scanners and the agent share one sandbox, except in Daytona's hybrid mode.
-    const scanBox = () => runBoxes(env, runId).scan;
-    const agentBox = () => runBoxes(env, runId).agent;
-    const destroyAll = () => Promise.all(runBoxes(env, runId).all.map((b) => b.destroy()));
+    // Resolved once per invocation (a user's Daytona key is decrypted here, never stored in step output).
+    let boxes: Promise<RunBoxes> | undefined;
+    const getBoxes = () =>
+      (boxes ??= runBoxes(env, runId).catch((err) => {
+        boxes = undefined;
+        throw err;
+      }));
+    const scanBox = async () => (await getBoxes()).scan;
+    const agentBox = async () => (await getBoxes()).agent;
+    const destroyAll = async () => Promise.all((await getBoxes()).all.map((b) => b.destroy()));
     let checkRunId: string | null = null;
     let ctx: RunContext | null = null;
 
@@ -165,11 +178,38 @@ export class ReviewWorkflow extends WorkflowEntrypoint<Env, ReviewParams> {
         c.isPr ? fetchPrDiff(env, c) : null,
       );
 
+      if (c.sandbox === "user_daytona") {
+        for (let i = 0; ; i++) {
+          const image = await step.do(`sandbox:image:${i}`, { retries: { limit: 2, delay: "15 seconds" } }, async () => {
+            const status = await prepareUserSandbox(env, c.userId, { rethrow: true });
+            if (i === 0) {
+              await logRun(
+                getDb(env),
+                runId,
+                "info",
+                status.state === "ready"
+                  ? "Using your Daytona account for checkout and scanners"
+                  : "Preparing the review image in your Daytona account. The first review, and the first after an OpenVScan update, waits a few minutes for it.",
+              );
+            }
+            return status;
+          });
+          if (image.state === "ready") break;
+          if (image.state === "failed") {
+            throw new Error(`Couldn't prepare the review image in your Daytona account: ${image.error}`);
+          }
+          if (i >= IMAGE_MAX_POLLS) {
+            throw new Error("The review image is taking too long to prepare in your Daytona account. Try the review again later.");
+          }
+          await step.sleep(`sandbox:image:wait:${i}`, IMAGE_POLL_INTERVAL);
+        }
+      }
+
       await step.do("sandbox:checkout", { retries: { limit: 2, delay: "15 seconds" }, timeout: "15 minutes" }, async () => {
         const db = getDb(env);
         await updateRun(db, runId, { phase: "checkout" });
         await logRun(db, runId, "info", `Checking out ${c.fullName}@${c.headSha.slice(0, 7)}`);
-        await checkout(env, scanBox(), c);
+        await checkout(env, await scanBox(), c);
         return true;
       });
 
@@ -200,7 +240,7 @@ export class ReviewWorkflow extends WorkflowEntrypoint<Env, ReviewParams> {
           stats[name] = await step.do(
             `scan:${name}`,
             { retries: { limit: 1, delay: "10 seconds" }, timeout: "20 minutes" },
-            async () => runScanner(env, scanBox(), c, name),
+            async () => runScanner(env, await scanBox(), c, name),
           );
         } catch (err) {
           stats[name] = { status: "failed", findings: 0, error: errMsg(err) };
@@ -213,7 +253,8 @@ export class ReviewWorkflow extends WorkflowEntrypoint<Env, ReviewParams> {
       await step.do("scan:stats", async () => {
         await updateRun(getDb(env), runId, { scannerStats: stats });
         // Hybrid: the scan sandbox is done; the agent gets its own.
-        if (scanBox().backend !== agentBox().backend) await scanBox().destroy();
+        const { scan, agent } = await getBoxes();
+        if (scan.backend !== agent.backend) await scan.destroy();
         return true;
       });
 
@@ -221,21 +262,21 @@ export class ReviewWorkflow extends WorkflowEntrypoint<Env, ReviewParams> {
       if (c.agent) {
         try {
           const started = await step.do("ai:start", { retries: { limit: 1, delay: "10 seconds" } }, async () =>
-            startAgent(env, agentBox(), c, diffInfo),
+            startAgent(env, await agentBox(), c, diffInfo),
           );
           let outcome: { state: string; exitCode?: number } = { state: started.ok ? "running" : "skipped" };
           for (let i = 0; started.ok && i < AI_MAX_POLLS && outcome.state === "running"; i++) {
             await step.sleep(`ai:wait:${i}`, AI_POLL_INTERVAL);
             outcome = await step.do(`ai:poll:${i}`, async () => {
               if (await isCancelled(getDb(env), runId)) return { state: "cancelled" };
-              const s = await agentBox().taskState(TASK_DIR);
+              const s = await (await agentBox()).taskState(TASK_DIR);
               return s.state === "exited" ? { state: "exited", exitCode: s.exitCode } : { state: s.state };
             });
           }
-          await step.do("ai:collect", async () => collectAgent(env, agentBox(), c, started, outcome));
+          await step.do("ai:collect", async () => collectAgent(env, await agentBox(), c, started, outcome));
         } catch (err) {
           await step.do("ai:failed", async () => {
-            await agentBox().lockEgress().catch(() => {});
+            await (await agentBox()).lockEgress().catch(() => {});
             const db = getDb(env);
             await updateRun(db, runId, { aiError: errMsg(err) });
             await logRun(db, runId, "error", `AI review failed: ${errMsg(err)}`);
@@ -306,6 +347,7 @@ async function loadContext(db: Db, runId: string): Promise<RunContext | null> {
   return {
     runId,
     userId: repo.userId,
+    sandbox: run.sandbox ?? null,
     installationId: repo.installation.installationId,
     owner: repo.owner,
     repo: repo.name,
@@ -477,7 +519,7 @@ async function ensureRepo(env: Env, sb: Box, c: RunContext) {
   const { fresh } = await sb.start();
   if (fresh || !(await sb.exists(CHECKOUT_MARKER))) {
     // Expected in hybrid mode, where the agent's sandbox is not the scanners'.
-    const expected = sb.backend !== runBoxes(env, c.runId).scan.backend;
+    const expected = sb.backend !== (await runBoxes(env, c.runId)).scan.backend;
     await logRun(
       getDb(env),
       c.runId,

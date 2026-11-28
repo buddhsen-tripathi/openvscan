@@ -96,6 +96,12 @@ export const run = sqliteTable(
      * from someone without write access): the note shown instead.
      */
     aiSkipped: text("ai_skipped"),
+    /**
+     * Where checkout and scanners ran. Null: the deployment's own sandboxes,
+     * which count toward the hosted weekly limit. `user_daytona`: the
+     * repository owner's Daytona account (see `sandbox_account`).
+     */
+    sandbox: text("sandbox", { enum: ["user_daytona"] }),
     counts: text("counts", { mode: "json" }).$type<SeverityCounts>(),
     scannerStats: text("scanner_stats", { mode: "json" }).$type<
       Record<string, ScannerStat>

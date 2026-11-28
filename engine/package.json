@@ -6,7 +6,7 @@
   "type": "module",
   "scripts": {
     "dev": "wrangler dev --persist-to ../web/.wrangler/state",
-    "deploy": "wrangler deploy",
+    "deploy": "sh scripts/deploy.sh",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "cf-typegen": "wrangler types"

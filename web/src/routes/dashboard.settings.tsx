@@ -4,6 +4,7 @@ import Link from "@/components/AppLink";
 import { AgentCredentials } from "@/components/dashboard/AgentCredentials";
 import { ReviewSkills } from "@/components/dashboard/ReviewSkills";
 import { timeAgo } from "@/components/dashboard/RunList";
+import { SandboxAccount } from "@/components/dashboard/SandboxAccount";
 import {
   Avatar,
   GithubAvatar,
@@ -25,6 +26,7 @@ import {
   useGithubConnectionQuery,
   useRevokeOtherSessionsMutation,
   useRevokeSessionMutation,
+  useSandboxQuery,
   useUnlinkGithubMutation,
   useUpdateProfileMutation,
 } from "@/lib/api";
@@ -44,6 +46,7 @@ const errorText = (e: unknown, fallback: string) =>
 
 function SettingsPage() {
   const { data: account, isLoading } = useAccountQuery();
+  const { data: sandbox } = useSandboxQuery();
 
   return (
     <>
@@ -59,6 +62,16 @@ function SettingsPage() {
       >
         <AgentCredentials />
       </SettingsSection>
+
+      {sandbox?.available && (
+        <SettingsSection
+          id="sandbox"
+          title="Review limit"
+          description="The hosted service runs a few free reviews per account each week. Add your own Daytona key and reviews of your repositories run in your Daytona organization, as many as you like."
+        >
+          <SandboxAccount />
+        </SettingsSection>
+      )}
 
       <SettingsSection
         id="skills"

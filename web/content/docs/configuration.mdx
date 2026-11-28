@@ -13,13 +13,14 @@ The web Worker is `openvscan-web`, configured in `web/wrangler.jsonc`.
 |------|----------|-------------|---------|
 | `WORKOS_API_KEY` | Yes | The secret API key of your WorkOS environment. The web Worker uses it to finish sign-in, refresh sessions, list and revoke sessions in **Settings**, and update or delete WorkOS users. Without it, or without `WORKOS_CLIENT_ID`, `/api/auth/signin` returns `503`. | `sk_...` |
 | `WORKOS_CLIENT_ID` | Yes | The client ID of your WorkOS environment. It is not sensitive, but keep it a secret next to `WORKOS_API_KEY`: a var with the same name would clash with it. | `client_...` |
-| `CREDENTIALS_KEY` | Yes | AES-256-GCM key. It seals the session cookie, linked GitHub account tokens and the agent credentials users save in **Settings → AI agents**. Must be 32 random bytes, base64-encoded, and identical to the engine's value. | Output of `openssl rand -base64 32` |
+| `CREDENTIALS_KEY` | Yes | AES-256-GCM key. It seals the session cookie, linked GitHub account tokens and the agent credentials and Daytona keys users save in **Settings**. Must be 32 random bytes, base64-encoded, and identical to the engine's value. | Output of `openssl rand -base64 32` |
 | `GITHUB_APP_ID` | Yes | The GitHub App's numeric ID. | `123456` |
 | `GITHUB_APP_PRIVATE_KEY` | Yes | The App's private key in PEM format. Real newlines and escaped `\n` both work. | Contents of the downloaded `.pem` file |
 | `GITHUB_APP_SLUG` | Yes | The App's slug, used to build the install link `https://github.com/apps/<slug>/installations/new`. Without it, the dashboard shows no install button. | `openvscan-acme` |
 | `GITHUB_WEBHOOK_SECRET` | Yes | The App's webhook secret. Without it, every webhook delivery is rejected with `401`. | Output of `openssl rand -hex 32` |
 | `GITHUB_CLIENT_ID` | Yes | The App's OAuth client ID. Users link their GitHub account through it. | `Iv23li...` |
 | `GITHUB_CLIENT_SECRET` | Yes | The App's OAuth client secret. | Generated under **Client secrets** on the App |
+| `FREE_REVIEWS_PER_WEEK` | No | Limits each account to this many reviews per rolling 7 days, counted over the repositories it connected. Reviews that run in a user's own Daytona account don't count. Leave it unset for no limit. See [Review limit](#review-limit). | `5` |
 
 Without `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET`, users can sign in but cannot link GitHub, and connecting an installation needs a linked GitHub account. See [Linking GitHub](/docs/github-app#linking-github).
 
@@ -51,6 +52,18 @@ WorkOS's password API has no lockout, so the web Worker limits attempts with two
 
 Each user's OpenVScan id is their WorkOS user id. Keep a deployment on one WorkOS environment: another environment has different user ids.
 
+## Review limit
+
+A public deployment can cap how many reviews each account runs on its sandboxes. Set `FREE_REVIEWS_PER_WEEK` on the web Worker:
+
+```bash
+cd web && pnpm exec wrangler secret put FREE_REVIEWS_PER_WEEK
+```
+
+A review counts when it starts: a pull request push, a `@<app> review` comment, a re-run or a branch review. Once an account reaches the limit, new pull request pushes get a neutral **Weekly review limit reached** check and nothing runs, and the dashboard says when the next review frees up. A run already in progress is never cancelled by a refused one.
+
+Users lift the limit by saving their own Daytona API key in **Settings → Review limit**. Their reviews then run checkout and scanners in their Daytona organization. The engine copies the review image there as a snapshot, so the image must be public: see [Your users' own Daytona keys](/docs/daytona#your-users-own-daytona-keys).
+
 ## Engine Worker secrets
 
 The engine is `openvscan-engine`, configured in `engine/wrangler.jsonc`. The three required secrets are listed under `secrets.required`, and Wrangler refuses to deploy the engine without them.
@@ -74,6 +87,7 @@ The engine is `openvscan-engine`, configured in `engine/wrangler.jsonc`. The thr
 | `DAYTONA_SNAPSHOT` | `openvscan-sandbox` | The Daytona snapshot sandboxes start from, built by `engine/scripts/daytona-snapshot.sh`. |
 | `DAYTONA_API_URL` | `https://app.daytona.io/api` | Daytona's API, for self-hosted Daytona. |
 | `DAYTONA_TARGET` | empty | Daytona region, such as `us` or `eu`. Empty uses your organization's default. |
+| `USER_SANDBOX_IMAGE` | set by the deploy script | The public review image that users' own Daytona organizations pull, such as `ghcr.io/<owner>/openvscan-sandbox:<tag>`. `pnpm run deploy` sets it from `engine/scripts/deploy.sh`. Only needed with `FREE_REVIEWS_PER_WEEK`. See [Your users' own Daytona keys](/docs/daytona#your-users-own-daytona-keys). |
 
 <Callout type="warning" title="Never enable DEV_ROUTES in production">
 

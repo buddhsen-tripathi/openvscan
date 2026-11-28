@@ -21,6 +21,12 @@ import {
   updateRepositorySettings,
 } from "@/lib/github-server";
 import {
+  deleteDaytonaKey,
+  getSandboxSettings,
+  retrySandbox,
+  saveDaytonaKey,
+} from "@/lib/sandbox-server";
+import {
   cancelRun,
   deleteCredential,
   getOverview,
@@ -45,6 +51,7 @@ const queryKeys = {
   runs: ["runs"] as const,
   run: (id: string) => ["runs", id] as const,
   credentials: ["credentials"] as const,
+  sandbox: ["sandbox"] as const,
   github: ["github"] as const,
   connectableRepos: ["github", "connectable"] as const,
   repositories: ["repositories"] as const,
@@ -96,6 +103,7 @@ export function useRerunMutation() {
       queryClient.invalidateQueries({ queryKey: queryKeys.runs });
       queryClient.invalidateQueries({ queryKey: queryKeys.repositories });
       queryClient.invalidateQueries({ queryKey: queryKeys.overview });
+      queryClient.invalidateQueries({ queryKey: queryKeys.sandbox });
     },
   });
 }
@@ -107,6 +115,7 @@ export function useCancelRunMutation(id: string) {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: queryKeys.run(id) });
       queryClient.invalidateQueries({ queryKey: queryKeys.runs });
+      queryClient.invalidateQueries({ queryKey: queryKeys.sandbox });
     },
   });
 }
@@ -136,6 +145,45 @@ export function useDeleteCredentialMutation() {
     mutationFn: (id: string) => deleteCredential({ data: id }),
     onSuccess: () =>
       queryClient.invalidateQueries({ queryKey: queryKeys.credentials }),
+  });
+}
+
+/* ------------------------- Own sandbox (Daytona) ---------------------- */
+
+export function useSandboxQuery() {
+  return useQuery({
+    queryKey: queryKeys.sandbox,
+    queryFn: () => getSandboxSettings(),
+    // Each fetch moves a snapshot that's still being built along.
+    refetchInterval: (q) =>
+      q.state.data?.account?.snapshotState === "preparing" ? 10_000 : false,
+  });
+}
+
+export function useSaveDaytonaKeyMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (apiKey: string) => saveDaytonaKey({ data: { apiKey } }),
+    onSettled: () =>
+      queryClient.invalidateQueries({ queryKey: queryKeys.sandbox }),
+  });
+}
+
+export function useRetrySandboxMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: () => retrySandbox(),
+    onSettled: () =>
+      queryClient.invalidateQueries({ queryKey: queryKeys.sandbox }),
+  });
+}
+
+export function useDeleteDaytonaKeyMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: () => deleteDaytonaKey(),
+    onSuccess: () =>
+      queryClient.invalidateQueries({ queryKey: queryKeys.sandbox }),
   });
 }
 
@@ -315,6 +363,7 @@ export function useStartManualRunMutation(repositoryId: string) {
         queryKey: queryKeys.repository(repositoryId),
       });
       queryClient.invalidateQueries({ queryKey: queryKeys.runs });
+      queryClient.invalidateQueries({ queryKey: queryKeys.sandbox });
     },
   });
 }

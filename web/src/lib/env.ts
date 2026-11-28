@@ -15,6 +15,12 @@ type WebEnv = {
   GITHUB_WEBHOOK_SECRET?: string;
   GITHUB_CLIENT_ID?: string;
   GITHUB_CLIENT_SECRET?: string;
+  /**
+   * Hosted service only: reviews per account per rolling 7 days on this
+   * deployment's sandboxes. Unset or 0: no limit (the default for
+   * self-hosting). Users who add their own Daytona key aren't limited.
+   */
+  FREE_REVIEWS_PER_WEEK?: string;
 };
 
 const workerEnv = env as WebEnv;

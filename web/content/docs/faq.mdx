@@ -15,6 +15,10 @@ The AI step runs on your own credential. Anthropic or OpenAI bill you for API ke
 
 Self-hosting needs the Cloudflare Workers Paid plan for Containers, plus whatever Cloudflare usage your reviews generate. You can run the sandboxes on your own Daytona account instead and pay Daytona for them. See [Self-hosting](/docs/self-hosting) and [Run sandboxes on Daytona](/docs/daytona).
 
+## Is there a limit on reviews?
+
+On the hosted service at openvscan.com, each account gets 5 reviews per rolling 7 days, counted across the repositories it connected. There is no paid plan; the limit keeps the cost of the hosted sandboxes down. For unlimited reviews, save your own Daytona API key in **Settings → Review limit**, and your reviews run in your Daytona account. Or self-host OpenVScan on your own Cloudflare account, where there is no limit unless you set one. See [Review limit](/docs/configuration#review-limit).
+
 ## Whose credential pays for a review?
 
 The credential of the OpenVScan user who connected the repository. Pull requests from people without write access only get the AI review when someone with write access asks for it with a comment. See [Agent credentials](/docs/agent-credentials#whose-credential-a-review-uses).

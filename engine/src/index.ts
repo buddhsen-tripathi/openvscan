@@ -1,10 +1,11 @@
-import { type EngineRpc, isActiveRun } from "@openvscan/core";
+import { type EngineRpc, isActiveRun, type SandboxStatus } from "@openvscan/core";
 import { completeCheckRun } from "@openvscan/github";
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { eq } from "drizzle-orm";
 import { getDb, githubFor, logRun, schema, updateRun } from "./db";
 import { devRoute } from "./dev";
 import { runBoxes } from "./sandbox";
+import { prepareUserSandbox } from "./user-sandbox";
 
 export { Outbound } from "./outbound";
 export { ScanSandbox } from "./sandbox";
@@ -42,7 +43,9 @@ export class EngineApi extends WorkerEntrypoint<Env> implements EngineRpc {
     await this.env.REVIEW_WORKFLOW.get(runId)
       .then((i) => i.terminate())
       .catch(() => {});
-    await Promise.all(runBoxes(this.env, runId).all.map((b) => b.destroy().catch(() => {}))).catch(() => {});
+    await runBoxes(this.env, runId)
+      .then((boxes) => Promise.all(boxes.all.map((b) => b.destroy().catch(() => {}))))
+      .catch(() => {});
     if (run.checkRunId) {
       await completeCheckRun(githubFor(this.env, run.repository.installation.installationId), {
         owner: run.repository.owner,
@@ -53,6 +56,10 @@ export class EngineApi extends WorkerEntrypoint<Env> implements EngineRpc {
         summary: reason,
       }).catch(() => {});
     }
+  }
+
+  async prepareSandbox(userId: string, retry = false): Promise<SandboxStatus> {
+    return prepareUserSandbox(this.env, userId, { retry });
   }
 }
 

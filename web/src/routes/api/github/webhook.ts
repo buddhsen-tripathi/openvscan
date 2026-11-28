@@ -10,6 +10,7 @@ import { chunk } from "@openvscan/db";
 import {
   CHECK_NAME,
   canPush,
+  createNeutralCheckRun,
   getPullRequest,
   type PullRequestData,
   postComment,
@@ -18,8 +19,10 @@ import {
 } from "@openvscan/github";
 import { createFileRoute } from "@tanstack/react-router";
 import { and, eq, inArray } from "drizzle-orm";
+import { appOrigin } from "@/lib/auth";
 import { getDb, schema } from "@/lib/db";
 import { octokitForInstallation } from "@/lib/github";
+import { limitMessage, limitReached, reviewAllowance } from "@/lib/quota";
 import {
   cancelActiveRunsForPr,
   createAndStartRun,
@@ -193,6 +196,9 @@ async function handlePullRequest(payload: PullRequestPayload) {
     columns: { id: true },
   });
   if (duplicate) return;
+  if (await refuseOverLimit(installation.installationId, repo, pr.headSha)) {
+    return;
+  }
 
   await cancelActiveRunsForPr(pr.id, "Superseded by a newer commit");
   await createAndStartRun({
@@ -289,6 +295,13 @@ async function handleIssueComment(payload: IssueCommentPayload) {
         );
         return;
       }
+      {
+        const allowance = await reviewAllowance(repo.userId);
+        if (limitReached(allowance)) {
+          await reply(limitMessage(allowance));
+          return;
+        }
+      }
       await cancelActiveRunsForPr(pr.id, "Superseded by a review request");
       await createAndStartRun({
         repo,
@@ -331,13 +344,35 @@ function helpText(slug: string, trigger: ReviewTrigger): string {
   ].join("\n");
 }
 
+/**
+ * Over the hosted weekly review limit: post a neutral check on the commit
+ * that says so, instead of starting a review. True when it must not start.
+ */
+async function refuseOverLimit(
+  installationId: string,
+  repo: typeof schema.repository.$inferSelect,
+  headSha: string,
+): Promise<boolean> {
+  const allowance = await reviewAllowance(repo.userId);
+  if (!limitReached(allowance)) return false;
+  await createNeutralCheckRun(octokitForInstallation(installationId), {
+    owner: repo.owner,
+    repo: repo.name,
+    headSha,
+    detailsUrl: `${appOrigin()}/dashboard/settings`,
+    title: "Weekly review limit reached",
+    summary: limitMessage(allowance),
+  }).catch((err) => console.error("posting the limit check failed", err));
+  return true;
+}
+
 /** "Re-run" clicked on our check in the GitHub UI. */
 async function handleCheckRun(payload: CheckRunPayload) {
   if (payload.action !== "rerequested") return;
   if (payload.check_run.name !== CHECK_NAME) return;
   const found = await connectedRepo(payload.repository.id);
   if (!found || found.installation.suspendedAt) return;
-  const { installation: _installation, ...repo } = found;
+  const { installation, ...repo } = found;
 
   const db = getDb();
   const prNumber = payload.check_run.pull_requests[0]?.number;
@@ -355,6 +390,15 @@ async function handleCheckRun(payload: CheckRunPayload) {
         ),
       });
   if (!pr) return;
+  if (
+    await refuseOverLimit(
+      installation.installationId,
+      repo,
+      payload.check_run.head_sha,
+    )
+  ) {
+    return;
+  }
 
   await cancelActiveRunsForPr(pr.id, "Re-run requested from GitHub");
   await createAndStartRun({

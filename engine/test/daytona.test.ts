@@ -2,7 +2,17 @@ import { execFileSync } from "node:child_process";
 import { CREDENTIAL_KINDS } from "@openvscan/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { sandboxConfig } from "../src/box";
-import { AGENT_HOSTS, DaytonaBox, networkFor, splitCredential, wrapCommand } from "../src/daytona";
+import {
+  AGENT_HOSTS,
+  DaytonaBox,
+  DaytonaError,
+  ensureSnapshot,
+  networkFor,
+  splitCredential,
+  userSandboxImage,
+  userSnapshotName,
+  wrapCommand,
+} from "../src/daytona";
 
 describe("sandboxConfig", () => {
   it("defaults to Daytona hybrid when a key is set, else Cloudflare", () => {
@@ -119,5 +129,58 @@ describe("DaytonaBox", () => {
 
     await expect(box.setEgress({ phase: "agent", kind: "anthropic_api_key", secret: "x" })).rejects.toThrow(/hybrid/);
     await expect(box.credentialStandIn("anthropic_api_key", "x")).rejects.toThrow(/hybrid/);
+  });
+});
+
+describe("user snapshots", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("names one snapshot per image version", () => {
+    expect(userSnapshotName("ghcr.io/o/openvscan-sandbox:7503f4b5af12")).toBe("openvscan-sandbox-7503f4b5af12");
+    expect(userSnapshotName("ghcr.io/o/openvscan-sandbox@sha256:abcdef0123456789ff")).toBe(
+      "openvscan-sandbox-abcdef012345",
+    );
+    expect(userSnapshotName("localhost:5000/img")).toBe("openvscan-sandbox-untagged");
+    expect(() => userSandboxImage({ USER_SANDBOX_IMAGE: " " })).toThrow(/USER_SANDBOX_IMAGE/);
+  });
+
+  const cfg = { apiUrl: "https://daytona.test/api", apiKey: "dtn_x" };
+  function stub(get: Response) {
+    const calls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init: RequestInit = {}) => {
+        calls.push(`${init.method} ${url.replace(cfg.apiUrl, "")}`);
+        return init.method === "GET" ? get : new Response("{}", { status: 200 });
+      }),
+    );
+    return calls;
+  }
+  const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+
+  it("creates a missing snapshot from the image", async () => {
+    const calls = stub(new Response("", { status: 404 }));
+    await expect(ensureSnapshot(cfg, "img:1", "snap")).resolves.toMatchObject({ state: "preparing" });
+    expect(calls).toEqual(["GET /snapshots/snap", "POST /snapshots"]);
+  });
+
+  it("maps Daytona's states", async () => {
+    stub(json({ state: "active" }));
+    expect((await ensureSnapshot(cfg, "img", "snap")).state).toBe("ready");
+    stub(json({ state: "pulling" }));
+    expect((await ensureSnapshot(cfg, "img", "snap")).state).toBe("preparing");
+    let calls = stub(json({ state: "inactive" }));
+    expect((await ensureSnapshot(cfg, "img", "snap")).state).toBe("preparing");
+    expect(calls).toContain("POST /snapshots/snap/activate");
+    stub(json({ state: "build_failed", errorReason: "manifest unknown" }));
+    expect(await ensureSnapshot(cfg, "img", "snap")).toMatchObject({ state: "failed", error: "manifest unknown" });
+    calls = stub(json({ state: "error" }));
+    expect((await ensureSnapshot(cfg, "img", "snap", true)).state).toBe("preparing");
+    expect(calls).toContain("DELETE /snapshots/snap");
+  });
+
+  it("surfaces a refused key as a DaytonaError", async () => {
+    stub(new Response("unauthorized", { status: 401 }));
+    await expect(ensureSnapshot(cfg, "img", "snap")).rejects.toBeInstanceOf(DaytonaError);
   });
 });
