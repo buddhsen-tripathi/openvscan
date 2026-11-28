@@ -6,7 +6,6 @@ import {
   ExternalLink,
   Key,
   Refresh,
-  Server,
   Spinner,
   Trash,
 } from "@/components/icons";
@@ -212,7 +211,13 @@ export function SandboxAccount() {
       <Panel>
         <div className="flex items-start gap-4 px-5 py-4">
           <span className="grid size-10 shrink-0 place-items-center rounded-[8px] border border-transparent bg-background shadow-edge">
-            <Server size={18} className="text-foreground" />
+            <img
+              src="/logos/daytona.png"
+              alt=""
+              width={20}
+              height={20}
+              className="size-5 dark:invert"
+            />
           </span>
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
