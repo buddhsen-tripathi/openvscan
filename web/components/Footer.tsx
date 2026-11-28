@@ -10,6 +10,7 @@ const COLUMNS = [
       { href: "/#product", label: "How it works" },
       { href: "/docs/security-model", label: "Security" },
       { href: "/docs/faq", label: "FAQ" },
+      { href: "/privacy", label: "Privacy" },
     ],
   },
   {

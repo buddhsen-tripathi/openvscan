@@ -21,6 +21,12 @@ import {
   updateRepositorySettings,
 } from "@/lib/github-server";
 import {
+  deleteDaytonaKey,
+  getSandboxSettings,
+  retrySandbox,
+  saveDaytonaKey,
+} from "@/lib/sandbox-server";
+import {
   cancelRun,
   deleteCredential,
   getOverview,
@@ -30,6 +36,14 @@ import {
   rerun,
   saveCredential,
 } from "@/lib/server";
+import {
+  deleteSkill,
+  getSkill,
+  listSkills,
+  previewSkillUrl,
+  type SaveSkillInput,
+  saveSkill,
+} from "@/lib/skills-server";
 
 const queryKeys = {
   account: ["account"] as const,
@@ -37,10 +51,13 @@ const queryKeys = {
   runs: ["runs"] as const,
   run: (id: string) => ["runs", id] as const,
   credentials: ["credentials"] as const,
+  sandbox: ["sandbox"] as const,
   github: ["github"] as const,
   connectableRepos: ["github", "connectable"] as const,
   repositories: ["repositories"] as const,
   repository: (id: string) => ["repositories", id] as const,
+  skills: ["skills"] as const,
+  skill: (id: string) => ["skills", id] as const,
 };
 
 /* ------------------------------ Overview ------------------------------ */
@@ -86,6 +103,7 @@ export function useRerunMutation() {
       queryClient.invalidateQueries({ queryKey: queryKeys.runs });
       queryClient.invalidateQueries({ queryKey: queryKeys.repositories });
       queryClient.invalidateQueries({ queryKey: queryKeys.overview });
+      queryClient.invalidateQueries({ queryKey: queryKeys.sandbox });
     },
   });
 }
@@ -97,6 +115,7 @@ export function useCancelRunMutation(id: string) {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: queryKeys.run(id) });
       queryClient.invalidateQueries({ queryKey: queryKeys.runs });
+      queryClient.invalidateQueries({ queryKey: queryKeys.sandbox });
     },
   });
 }
@@ -126,6 +145,89 @@ export function useDeleteCredentialMutation() {
     mutationFn: (id: string) => deleteCredential({ data: id }),
     onSuccess: () =>
       queryClient.invalidateQueries({ queryKey: queryKeys.credentials }),
+  });
+}
+
+/* ------------------------- Own sandbox (Daytona) ---------------------- */
+
+export function useSandboxQuery() {
+  return useQuery({
+    queryKey: queryKeys.sandbox,
+    queryFn: () => getSandboxSettings(),
+    // Each fetch moves a snapshot that's still being built along.
+    refetchInterval: (q) =>
+      q.state.data?.account?.snapshotState === "preparing" ? 10_000 : false,
+  });
+}
+
+export function useSaveDaytonaKeyMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (apiKey: string) => saveDaytonaKey({ data: { apiKey } }),
+    onSettled: () =>
+      queryClient.invalidateQueries({ queryKey: queryKeys.sandbox }),
+  });
+}
+
+export function useRetrySandboxMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: () => retrySandbox(),
+    onSettled: () =>
+      queryClient.invalidateQueries({ queryKey: queryKeys.sandbox }),
+  });
+}
+
+export function useDeleteDaytonaKeyMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: () => deleteDaytonaKey(),
+    onSuccess: () =>
+      queryClient.invalidateQueries({ queryKey: queryKeys.sandbox }),
+  });
+}
+
+/* ---------------------------- Review skills --------------------------- */
+
+export function useSkillsQuery() {
+  return useQuery({
+    queryKey: queryKeys.skills,
+    queryFn: () => listSkills(),
+  });
+}
+
+export function useSkillQuery(id: string | null) {
+  return useQuery({
+    queryKey: queryKeys.skill(id ?? ""),
+    queryFn: () => getSkill({ data: id as string }),
+    enabled: Boolean(id),
+  });
+}
+
+export function usePreviewSkillUrlMutation() {
+  return useMutation({
+    mutationFn: (url: string) => previewSkillUrl({ data: url }),
+  });
+}
+
+export function useSaveSkillMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (data: SaveSkillInput) => saveSkill({ data }),
+    onSuccess: () =>
+      queryClient.invalidateQueries({ queryKey: queryKeys.skills }),
+  });
+}
+
+export function useDeleteSkillMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => deleteSkill({ data: id }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: queryKeys.skills });
+      // Deleting a skill takes it off repositories.
+      queryClient.invalidateQueries({ queryKey: queryKeys.repositories });
+    },
   });
 }
 
@@ -261,6 +363,7 @@ export function useStartManualRunMutation(repositoryId: string) {
         queryKey: queryKeys.repository(repositoryId),
       });
       queryClient.invalidateQueries({ queryKey: queryKeys.runs });
+      queryClient.invalidateQueries({ queryKey: queryKeys.sandbox });
     },
   });
 }

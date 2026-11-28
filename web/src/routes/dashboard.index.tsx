@@ -4,6 +4,7 @@ import { useSyncExternalStore } from "react";
 import Link from "@/components/AppLink";
 import { useDashboardUser } from "@/components/dashboard/DashboardContext";
 import { RunListHead, RunRow, timeAgo } from "@/components/dashboard/RunList";
+import { ReviewAllowanceNotice } from "@/components/dashboard/SandboxAccount";
 import {
   EmptyState,
   Loading,
@@ -82,6 +83,7 @@ function DashboardPage() {
       ) : (
         <div className="space-y-6">
           <SetupChecklist repositories={data.repositories} />
+          <ReviewAllowanceNotice />
 
           <StatStrip
             items={[

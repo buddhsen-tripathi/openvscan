@@ -2,7 +2,9 @@ import { createFileRoute, useRouter } from "@tanstack/react-router";
 import { type ReactNode, useEffect, useState } from "react";
 import Link from "@/components/AppLink";
 import { AgentCredentials } from "@/components/dashboard/AgentCredentials";
+import { ReviewSkills } from "@/components/dashboard/ReviewSkills";
 import { timeAgo } from "@/components/dashboard/RunList";
+import { SandboxAccount } from "@/components/dashboard/SandboxAccount";
 import {
   Avatar,
   GithubAvatar,
@@ -24,6 +26,7 @@ import {
   useGithubConnectionQuery,
   useRevokeOtherSessionsMutation,
   useRevokeSessionMutation,
+  useSandboxQuery,
   useUnlinkGithubMutation,
   useUpdateProfileMutation,
 } from "@/lib/api";
@@ -43,12 +46,13 @@ const errorText = (e: unknown, fallback: string) =>
 
 function SettingsPage() {
   const { data: account, isLoading } = useAccountQuery();
+  const { data: sandbox } = useSandboxQuery();
 
   return (
     <>
       <PageHeader
         title="Settings"
-        description="Your coding agents, GitHub connection and account."
+        description="Your coding agents, review skills, GitHub connection and account."
       />
 
       <SettingsSection
@@ -57,6 +61,24 @@ function SettingsPage() {
         description="Bring your own coding agent. OpenVScan runs it headless on each pull request to triage scanner findings and review the diff."
       >
         <AgentCredentials />
+      </SettingsSection>
+
+      {sandbox?.available && (
+        <SettingsSection
+          id="sandbox"
+          title="Review limit"
+          description="The hosted service runs a few free reviews per account each week. Add your own Daytona key and reviews of your repositories run in your Daytona organization, as many as you like."
+        >
+          <SandboxAccount />
+        </SettingsSection>
+      )}
+
+      <SettingsSection
+        id="skills"
+        title="Review skills"
+        description="Markdown instructions the AI reviewer applies: your team's conventions, a framework checklist, or a skill from GitHub or skills.sh. Pick them per repository."
+      >
+        <ReviewSkills />
       </SettingsSection>
 
       <SettingsSection

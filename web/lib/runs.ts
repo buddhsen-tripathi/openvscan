@@ -8,6 +8,12 @@ import { chunk } from "@openvscan/db";
 import { and, eq, inArray } from "drizzle-orm";
 import { getDb, schema } from "@/lib/db";
 import { getEngine } from "@/lib/engine";
+import {
+  limitReached,
+  type ReviewAllowance,
+  ReviewLimitError,
+  reviewAllowance,
+} from "@/lib/quota";
 
 /**
  * Server-only helpers shared by the webhook, the dashboard server functions
@@ -31,13 +37,31 @@ interface CreateRunInput {
   aiSkipped?: string | null;
 }
 
-/** Insert a queued run and start it on the engine. Returns the run id. */
+/**
+ * Throw ReviewLimitError if the repository owner can't start another review
+ * on this deployment's sandboxes. Check before cancelling a review a new one
+ * would replace, so a refused re-run doesn't leave nothing running.
+ */
+export async function assertCanReview(
+  userId: string,
+): Promise<ReviewAllowance> {
+  const allowance = await reviewAllowance(userId);
+  if (limitReached(allowance)) throw new ReviewLimitError(allowance);
+  return allowance;
+}
+
+/**
+ * Insert a queued run and start it on the engine. Returns the run id. Throws
+ * ReviewLimitError when the owner has reached the weekly limit.
+ */
 export async function createAndStartRun(
   input: CreateRunInput,
 ): Promise<string> {
+  const allowance = await assertCanReview(input.repo.userId);
   const db = getDb();
   const id = crypto.randomUUID();
   await db.insert(schema.run).values({
+    sandbox: allowance.ownSandbox ? "user_daytona" : null,
     id,
     repositoryId: input.repo.id,
     pullRequestId: input.pullRequest?.id ?? null,
@@ -56,6 +80,7 @@ export async function createAndStartRun(
     instructions: input.repo.instructions,
     focus: input.repo.focus,
     ignorePaths: input.repo.ignorePaths,
+    skills: input.aiSkipped ? [] : input.repo.skills,
   });
 
   try {

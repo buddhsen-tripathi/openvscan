@@ -17,4 +17,28 @@ export interface EngineRpc {
    * from the dashboard). Idempotent.
    */
   cancelRun(runId: string, reason?: string): Promise<void>;
+  /**
+   * Make sure the review image exists as a snapshot in the user's own
+   * Daytona organization (creating or reactivating it), and report its state.
+   * Saves the state on the user's `sandbox_account` row. `retry` replaces a
+   * snapshot that failed.
+   */
+  prepareSandbox(userId: string, retry?: boolean): Promise<SandboxStatus>;
 }
+
+/** Where a user's own sandbox account stands, for the settings page. */
+export interface SandboxStatus {
+  state: SandboxState;
+  /** Daytona's reason when the image couldn't be prepared. */
+  error: string | null;
+  /** Daytona refused the key itself (invalid, expired or missing a permission). */
+  keyRejected: boolean;
+}
+
+/**
+ * `preparing`: the image is being pulled into the user's Daytona
+ * organization (a few minutes the first time and after an engine update).
+ * `ready`: reviews can start right away. `failed`: see `error`.
+ */
+export const SANDBOX_STATES = ["preparing", "ready", "failed"] as const;
+export type SandboxState = (typeof SANDBOX_STATES)[number];

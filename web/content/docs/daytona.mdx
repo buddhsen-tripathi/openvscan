@@ -14,6 +14,8 @@ The choice is per deployment:
 | `cloudflare` | any | Cloudflare |
 | `daytona` | set | Daytona |
 
+This page is about the deployment's own Daytona key. On a deployment with a [review limit](/docs/configuration#review-limit), users can also save their own key, which runs just their reviews on Daytona: see [Your users' own Daytona keys](#your-users-own-daytona-keys).
+
 ## Modes
 
 Daytona has two modes, set with `DAYTONA_MODE`.
@@ -51,7 +53,7 @@ Rebuild the snapshot whenever you change the Dockerfile or upgrade OpenVScan, an
 
 - **Sandbox.** One sandbox per review, named `openvscan-<review id>`, created as `root` from the snapshot. The engine deletes it when the review ends, fails or is cancelled. As a backstop, Daytona stops it after 30 idle minutes, deletes it when it stops, and deletes it 3 hours after creation in any case.
 - **Checkout.** The engine asks GitHub for a tarball of the head commit and passes the sandbox a `codeload.github.com` URL. For a private repository the URL holds a token that works only for that archive and expires within minutes. No GitHub token enters the sandbox, and the checkout has no `.git` directory.
-- **Scanners.** They run as on Cloudflare. Trivy updates its database if it can reach its mirrors and otherwise uses the one in the snapshot.
+- **Scanners.** They run as on Cloudflare. In hybrid mode the network is your tier's default allowlist, so OSV-Scanner fails if `api.osv.dev` isn't on it; the run log says so and the other scanners still run.
 - **Long commands** run detached and the engine polls them, so no request stays open for the length of a scan.
 
 ## Credentials in full mode
@@ -71,6 +73,16 @@ Compared with `Outbound` on Cloudflare:
 - **Daytona holds the credential** for the length of the AI step, in your Daytona organization.
 - **Rules are per host, not per path.** `Outbound` allows only the Codex endpoints on `chatgpt.com` and refuses Cursor's sign-in endpoints. On Daytona the agent can reach any path on those hosts with your credential, but it still cannot reach any other host.
 - **Placeholders keep a visible part.** Daytona swaps a placeholder literally, so the agent sees a key's public prefix such as `sk-ant-api`, or a token's header and claims without its signature. Neither works on its own.
+
+## Your users' own Daytona keys
+
+When `FREE_REVIEWS_PER_WEEK` is set, **Settings → Review limit** lets each user save a Daytona API key. Reviews of the repositories they connected then run in hybrid mode on their key, whatever the deployment's own provider: checkout and scanners in their Daytona organization, the AI step in the deployment's Cloudflare container. They don't count toward the limit.
+
+The key needs the `write:snapshots`, `write:sandboxes` and `delete:sandboxes` permissions. When it is saved, the engine creates a snapshot named `openvscan-sandbox-<tag>` in the user's organization from the public image in `USER_SANDBOX_IMAGE`. That takes a few minutes; a review that starts before it is ready waits for it, up to 20 minutes. A new image tag gets a new snapshot, so an engine upgrade rebuilds it on the next review.
+
+The image is built and pushed to GitHub Container Registry by `.github/workflows/sandbox-image.yml` whenever `engine/container/` changes, tagged with the first 12 characters of `git rev-parse HEAD:engine/container`. `pnpm run deploy` in `engine/` (`scripts/deploy.sh`) sets `USER_SANDBOX_IMAGE` to the same tag, so build the image before you deploy a container change. After the first push, make the `openvscan-sandbox` package public in GitHub's package settings, or Daytona can't pull it. Set `SANDBOX_IMAGE_REPO` to deploy with an image from another registry.
+
+If Daytona refuses the key, it isn't saved. If the snapshot fails, the user sees the reason and a **Try again** button, and their reviews use the hosted sandboxes until it works. On Daytona's Tier 1 and 2 the network allowlist leaves out `api.osv.dev`, so OSV-Scanner reports an error in these reviews.
 
 ## Cost
 

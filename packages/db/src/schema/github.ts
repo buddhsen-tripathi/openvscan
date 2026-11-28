@@ -4,6 +4,7 @@ import {
   FAIL_THRESHOLDS,
   REVIEW_TRIGGERS,
   type ReviewFocus,
+  SANDBOX_STATES,
   type Scanner,
 } from "@openvscan/core";
 import { relations } from "drizzle-orm";
@@ -72,6 +73,11 @@ export const repository = sqliteTable(
     instructions: text("instructions"),
     /** Prompt presets that steer the AI review. */
     focus: text("focus", { mode: "json" }).$type<ReviewFocus[]>().default([]).notNull(),
+    /**
+     * Review skills given to the AI reviewer, in selection order: ids of the
+     * owner's `review_skill` rows, or `builtin:<slug>`.
+     */
+    skills: text("skills", { mode: "json" }).$type<string[]>().default([]).notNull(),
     /** Base branches whose PRs are reviewed automatically; empty = all. */
     baseBranches: text("base_branches", { mode: "json" }).$type<string[]>().default([]).notNull(),
     /** Globs for files whose findings are dropped. */
@@ -105,6 +111,37 @@ export const agentCredential = sqliteTable(
     index("agent_credential_user_idx").on(t.userId),
   ],
 );
+
+/**
+ * A user's own sandbox account. Reviews of their repositories run checkout
+ * and scanners there instead of on the deployment's sandboxes, so they don't
+ * count toward the hosted weekly limit. The API key is AES-GCM encrypted at
+ * rest with the row id as AAD, like `agent_credential`.
+ */
+export const sandboxAccount = sqliteTable(
+  "sandbox_account",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    provider: text("provider", { enum: ["daytona"] }).notNull(),
+    ciphertext: text("ciphertext").notNull(),
+    iv: text("iv").notNull(),
+    /** Last 4 characters, for display only. */
+    hint: text("hint").notNull(),
+    /** The review image as a snapshot in their organization. */
+    snapshotState: text("snapshot_state", { enum: SANDBOX_STATES }).notNull(),
+    snapshotError: text("snapshot_error"),
+    lastUsedAt: integer("last_used_at", { mode: "timestamp" }),
+    ...timestamps,
+  },
+  (t) => [uniqueIndex("sandbox_account_user_uq").on(t.userId)],
+);
+
+export const sandboxAccountRelations = relations(sandboxAccount, ({ one }) => ({
+  user: one(user, { fields: [sandboxAccount.userId], references: [user.id] }),
+}));
 
 export const githubInstallationRelations = relations(
   githubInstallation,

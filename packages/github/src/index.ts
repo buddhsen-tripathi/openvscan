@@ -331,6 +331,34 @@ export async function createCheckRun(
 }
 
 /**
+ * Post a finished, neutral Check Run without running a review, to say why
+ * (for example, the account's weekly review limit was reached).
+ */
+export async function createNeutralCheckRun(
+  octokit: Octokit,
+  opts: {
+    owner: string;
+    repo: string;
+    headSha: string;
+    detailsUrl: string;
+    title: string;
+    summary: string;
+  },
+): Promise<void> {
+  await octokit.request("POST /repos/{owner}/{repo}/check-runs", {
+    owner: opts.owner,
+    repo: opts.repo,
+    name: CHECK_NAME,
+    head_sha: opts.headSha,
+    details_url: opts.detailsUrl,
+    status: "completed",
+    conclusion: "neutral",
+    completed_at: new Date().toISOString(),
+    output: { title: opts.title, summary: opts.summary },
+  });
+}
+
+/**
  * Complete a Check Run. GitHub accepts at most 50 annotations per request, so
  * extra annotations are appended with follow-up PATCHes.
  */

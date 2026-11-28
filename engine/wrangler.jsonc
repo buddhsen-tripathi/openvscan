@@ -23,7 +23,12 @@
     "DAYTONA_SNAPSHOT": "openvscan-sandbox",
     "DAYTONA_API_URL": "https://app.daytona.io/api",
     // Daytona region ("us", "eu"); empty uses the organization default.
-    "DAYTONA_TARGET": ""
+    "DAYTONA_TARGET": "",
+    // Public image of container/Dockerfile that users' own Daytona accounts
+    // pull as a snapshot (Settings → Sandbox). `pnpm run deploy` sets it to
+    // the tag .github/workflows/sandbox-image.yml publishes for this version
+    // of container/; empty turns the option off.
+    "USER_SANDBOX_IMAGE": ""
   },
   "secrets": {
     "required": ["GITHUB_APP_ID", "GITHUB_APP_PRIVATE_KEY", "CREDENTIALS_KEY"]
