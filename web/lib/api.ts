@@ -20,6 +20,7 @@ import {
   syncGithub,
   updateRepositorySettings,
 } from "@/lib/github-server";
+import { clearMemory, getMemory, setMemory } from "@/lib/memory-server";
 import {
   deleteDaytonaKey,
   getSandboxSettings,
@@ -52,6 +53,7 @@ const queryKeys = {
   run: (id: string) => ["runs", id] as const,
   credentials: ["credentials"] as const,
   sandbox: ["sandbox"] as const,
+  memory: (repositoryId: string) => ["memory", repositoryId] as const,
   github: ["github"] as const,
   connectableRepos: ["github", "connectable"] as const,
   repositories: ["repositories"] as const,
@@ -184,6 +186,38 @@ export function useDeleteDaytonaKeyMutation() {
     mutationFn: () => deleteDaytonaKey(),
     onSuccess: () =>
       queryClient.invalidateQueries({ queryKey: queryKeys.sandbox }),
+  });
+}
+
+/* -------------------------- Repository memory ------------------------- */
+
+export function useMemoryQuery(repositoryId: string) {
+  return useQuery({
+    queryKey: queryKeys.memory(repositoryId),
+    queryFn: () => getMemory({ data: repositoryId }),
+  });
+}
+
+export function useSetMemoryMutation(repositoryId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (d: { enabled: boolean; revision: number }) =>
+      setMemory({ data: { repositoryId, ...d } }),
+    onSettled: () =>
+      queryClient.invalidateQueries({
+        queryKey: queryKeys.memory(repositoryId),
+      }),
+  });
+}
+
+export function useClearMemoryMutation(repositoryId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: () => clearMemory({ data: repositoryId }),
+    onSuccess: () =>
+      queryClient.invalidateQueries({
+        queryKey: queryKeys.memory(repositoryId),
+      }),
   });
 }
 

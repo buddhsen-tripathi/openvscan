@@ -1,0 +1,38 @@
+---
+title: Repository memory
+description: An opt-in record of what each repository's reviews found and which findings merged pull requests fixed.
+---
+
+Repository memory keeps a history of each repository's security findings: what reviews reported, on which pull requests, and which findings a merged pull request fixed. It is off until you turn it on, per repository, in the repository's **Memory** tab.
+
+Memory is context, never policy. It can't change which scanners run, a finding's severity, or whether a check passes or fails.
+
+## What it records
+
+While memory is on, every completed review adds:
+
+- **A journal entry**: the run, its commit, trigger, conclusion, severity counts and which scanners ran. Never code.
+- **Each distinct finding**, by its fingerprint (the same identity OpenVScan uses to avoid repeating inline comments): source, rule, CWE, title, severity, file path, the pull requests that reported it, when it was first and last seen, and how many reviews reported it. The same finding reported on five pushes is one entry seen five times.
+
+Reviews that ran only scanners count the same as reviews with an AI reviewer. A review is recorded after it publishes to GitHub; if recording fails, the review is unaffected and its log says so.
+
+## Fixed findings
+
+When a pull request merges, OpenVScan marks a finding as **fixed** only when all of these hold:
+
+- an earlier review of that pull request reported it,
+- the pull request's last review was of the commit that merged,
+- the scanner that reported it ran without errors in that last review and no longer reported it,
+- its file isn't ignored by the repository's settings.
+
+A finding that merely disappears doesn't count: not when a scanner failed, was skipped or was turned off, and never for AI findings, whose output varies between runs. A pull request reviewed only once (the **When opened** trigger) has no earlier review to compare, so its fixes aren't recorded.
+
+If a fixed finding is reported again later, it reopens and counts as having **come back**.
+
+## Coverage
+
+The **Memory** tab shows when memory was on. Reviews from before you turned it on, or while it was off, aren't included, and history is never imported.
+
+## Deleting
+
+**Delete memory** in the **Memory** tab removes everything recorded for the repository. The record of when memory was turned on and off stays, so coverage still adds up. Removing the repository from OpenVScan, uninstalling the GitHub App or deleting your account deletes its memory too.

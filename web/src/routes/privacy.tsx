@@ -151,6 +151,12 @@ function PrivacyPage() {
                 summary and the run log.
               </li>
               <li>
+                <b>Repository memory</b>, if you turn it on for a repository: a
+                history of its findings (rule, file path, severity, the pull
+                requests that reported them and whether a merge fixed them). No
+                code.
+              </li>
+              <li>
                 <b>Credentials:</b> your AI and Daytona keys, and the GitHub
                 tokens from linking your account, encrypted with AES-GCM. They
                 are decrypted only to run your reviews and are never placed in a

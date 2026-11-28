@@ -17,6 +17,7 @@ import {
   reactToComment,
   verifyWebhookSignature,
 } from "@openvscan/github";
+import { recordPullRequestClosed } from "@openvscan/memory";
 import { createFileRoute } from "@tanstack/react-router";
 import { and, eq, inArray } from "drizzle-orm";
 import { appOrigin } from "@/lib/auth";
@@ -176,6 +177,18 @@ async function handlePullRequest(payload: PullRequestPayload) {
 
   if (payload.action === "closed") {
     await cancelActiveRunsForPr(pr.id, "Pull request closed");
+    await recordPullRequestClosed(getDb(), {
+      pullRequestId: pr.id,
+      merged: Boolean(payload.pull_request.merged),
+      headSha: payload.pull_request.head.sha,
+      mergeCommitSha: payload.pull_request.merge_commit_sha ?? null,
+      closedAt: payload.pull_request.closed_at
+        ? new Date(payload.pull_request.closed_at)
+        : new Date(),
+    }).catch((err) =>
+      // Optional: memory never fails the webhook.
+      console.error("memory: recording the closed pull request failed", err),
+    );
     return;
   }
   if (!triggersReview(repo.reviewTrigger, payload.action)) return;

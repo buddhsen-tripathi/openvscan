@@ -1,3 +1,4 @@
+import { recordReview } from "@openvscan/memory";
 import {
   AGENT_INFO,
   type AgentProvider,
@@ -289,6 +290,19 @@ export class ReviewWorkflow extends WorkflowEntrypoint<Env, ReviewParams> {
       const result = await step.do("publish", { ...GH_RETRY, timeout: "5 minutes" }, async () =>
         publish(env, c, checkRunId, stats),
       );
+      // Repository memory is optional: a failure here never fails the review.
+      await step
+        .do("memory:record", { retries: { limit: 2, delay: "10 seconds" } }, async () => {
+          const db = getDb(env);
+          const r = await recordReview(db, runId);
+          if (r.recorded) {
+            await logRun(db, runId, "info", `Added to repository memory (${r.findings} distinct finding(s))`);
+          }
+          return r.recorded;
+        })
+        .catch(async (err) => {
+          await logRun(getDb(env), runId, "warn", `Could not add this review to repository memory: ${errMsg(err)}`);
+        });
       await step.do("cleanup", async () => {
         await destroyAll();
         return true;

@@ -1,0 +1,401 @@
+import { MEMORY_PR_LIST_LIMIT } from "@openvscan/core";
+import * as schema from "@openvscan/db";
+import { chunk } from "@openvscan/db";
+import { and, asc, count, eq, inArray, lte, ne, sql, sum } from "drizzle-orm";
+import type { MemoryDb } from "./db";
+import { collapseRunFindings, coveragePeriods, fixedByMerge, type RunFinding } from "./logic";
+
+/**
+ * Writes to repository memory. Every function here is idempotent: workflow
+ * steps are retried and webhooks redelivered, and each logical event lands
+ * once (the journal's unique `idempotency_key`). None of it may break a
+ * review, so callers catch and log what these throw.
+ */
+
+const mf = schema.memoryFinding;
+
+type Statement = Parameters<MemoryDb["batch"]>[0][number];
+
+export async function isMemoryEnabled(db: MemoryDb, repositoryId: string): Promise<boolean> {
+  const row = await db.query.memorySettings.findFirst({
+    where: eq(schema.memorySettings.repositoryId, repositoryId),
+    columns: { enabled: true },
+  });
+  return Boolean(row?.enabled);
+}
+
+async function eventExists(db: MemoryDb, repositoryId: string, key: string): Promise<boolean> {
+  const row = await db.query.memoryEvent.findFirst({
+    where: and(eq(schema.memoryEvent.repositoryId, repositoryId), eq(schema.memoryEvent.idempotencyKey, key)),
+    columns: { id: true },
+  });
+  return Boolean(row);
+}
+
+function eventInsert(db: MemoryDb, values: Omit<typeof schema.memoryEvent.$inferInsert, "id">) {
+  return db
+    .insert(schema.memoryEvent)
+    .values({ id: crypto.randomUUID(), ...values })
+    .onConflictDoNothing();
+}
+
+/* ------------------------------- Settings -------------------------------- */
+
+export class MemoryConflictError extends Error {
+  constructor() {
+    super("The memory settings changed in the meantime. Reload and try again.");
+    this.name = "MemoryConflictError";
+  }
+}
+
+/**
+ * Turn memory on or off. `expectedRevision` makes it a compare-and-set, so
+ * two maintainers changing it at once can't silently overwrite each other.
+ */
+export async function setMemoryEnabled(
+  db: MemoryDb,
+  input: { repositoryId: string; enabled: boolean; actorId: string; expectedRevision?: number },
+): Promise<{ enabled: boolean; revision: number }> {
+  const s = schema.memorySettings;
+  const current = await db.query.memorySettings.findFirst({ where: eq(s.repositoryId, input.repositoryId) });
+  const revision = current?.revision ?? 0;
+  if (input.expectedRevision !== undefined && input.expectedRevision !== revision) {
+    throw new MemoryConflictError();
+  }
+  if ((current?.enabled ?? false) === input.enabled) return { enabled: input.enabled, revision };
+
+  const next = revision + 1;
+  const now = new Date();
+  await db.batch([
+    db
+      .insert(s)
+      .values({ repositoryId: input.repositoryId, enabled: input.enabled, revision: next })
+      .onConflictDoUpdate({
+        target: s.repositoryId,
+        set: { enabled: input.enabled, revision: next, updatedAt: now },
+        setWhere: eq(s.revision, revision),
+      }),
+    eventInsert(db, {
+      repositoryId: input.repositoryId,
+      type: input.enabled ? "memory_enabled" : "memory_disabled",
+      sourceId: input.actorId,
+      actorId: input.actorId,
+      observedAt: now,
+      idempotencyKey: `settings:${next}`,
+    }),
+  ]);
+  const after = await db.query.memorySettings.findFirst({ where: eq(s.repositoryId, input.repositoryId) });
+  if (after?.revision !== next || after.enabled !== input.enabled) throw new MemoryConflictError();
+  return { enabled: after.enabled, revision: after.revision };
+}
+
+/* -------------------------------- Reviews -------------------------------- */
+
+/** The upsert for one finding: insert it, or fold this run into its history. */
+function findingUpsert(
+  db: MemoryDb,
+  repositoryId: string,
+  run: { id: string; seenAt: Date; prNumber: number | null },
+  f: RunFinding,
+) {
+  // SET expressions read the row as it was before the update.
+  const newer = sql`excluded.last_seen_at >= ${mf.lastSeenAt}`;
+  const pick = (col: typeof mf.title | typeof mf.ruleId | typeof mf.cwe | typeof mf.filePath | typeof mf.severity, name: string) =>
+    sql`CASE WHEN ${newer} THEN excluded.${sql.raw(name)} ELSE ${col} END`;
+  const reopens = sql`(${newer} AND ${mf.status} = 'resolved' AND excluded.last_seen_at > coalesce(${mf.resolvedAt}, 0))`;
+  const pr = run.prNumber;
+  const prNumbers =
+    pr === null
+      ? sql`${mf.prNumbers}`
+      : sql`CASE WHEN EXISTS (SELECT 1 FROM json_each(${mf.prNumbers}) WHERE value = ${pr}) THEN ${mf.prNumbers}
+          ELSE json_insert(CASE WHEN json_array_length(${mf.prNumbers}) >= ${MEMORY_PR_LIST_LIMIT}
+            THEN json_remove(${mf.prNumbers}, '$[0]') ELSE ${mf.prNumbers} END, '$[#]', ${pr}) END`;
+
+  return db
+    .insert(mf)
+    .values({
+      id: crypto.randomUUID(),
+      repositoryId,
+      fingerprint: f.fingerprint,
+      source: f.source,
+      ruleId: f.ruleId,
+      cwe: f.cwe,
+      title: f.title.slice(0, 300),
+      severity: f.severity,
+      filePath: f.filePath,
+      aiVerdict: f.aiVerdict,
+      seenInDiff: f.inDiff,
+      firstSeenAt: run.seenAt,
+      lastSeenAt: run.seenAt,
+      firstRunId: run.id,
+      lastRunId: run.id,
+      prNumbers: pr === null ? [] : [pr],
+    })
+    .onConflictDoUpdate({
+      target: [mf.repositoryId, mf.fingerprint],
+      set: {
+        title: pick(mf.title, "title"),
+        ruleId: pick(mf.ruleId, "rule_id"),
+        cwe: pick(mf.cwe, "cwe"),
+        filePath: pick(mf.filePath, "file_path"),
+        severity: pick(mf.severity, "severity"),
+        aiVerdict: sql`CASE WHEN ${newer} THEN coalesce(excluded.ai_verdict, ${mf.aiVerdict}) ELSE ${mf.aiVerdict} END`,
+        seenInDiff: sql`${mf.seenInDiff} OR excluded.seen_in_diff`,
+        firstSeenAt: sql`min(${mf.firstSeenAt}, excluded.first_seen_at)`,
+        lastSeenAt: sql`max(${mf.lastSeenAt}, excluded.last_seen_at)`,
+        lastRunId: sql`CASE WHEN ${newer} THEN excluded.last_run_id ELSE ${mf.lastRunId} END`,
+        runCount: sql`${mf.runCount} + 1`,
+        prNumbers,
+        status: sql`CASE WHEN ${reopens} THEN 'open' ELSE ${mf.status} END`,
+        recurrences: sql`${mf.recurrences} + CASE WHEN ${reopens} THEN 1 ELSE 0 END`,
+        updatedAt: new Date(),
+      },
+      // The same run again (a retried step) changes nothing.
+      setWhere: sql`${mf.lastRunId} <> excluded.last_run_id`,
+    });
+}
+
+export type RecordResult = { recorded: true; findings: number } | { recorded: false; reason: string };
+
+/**
+ * Fold a completed review into its repository's memory: one journal event,
+ * and each distinct finding into `memory_finding`. Scanner-only runs count
+ * the same as runs with an AI review.
+ */
+export async function recordReview(db: MemoryDb, runId: string): Promise<RecordResult> {
+  const run = await db.query.run.findFirst({
+    where: eq(schema.run.id, runId),
+    columns: {
+      id: true,
+      repositoryId: true,
+      status: true,
+      trigger: true,
+      conclusion: true,
+      headSha: true,
+      headRef: true,
+      counts: true,
+      scannerStats: true,
+      agent: true,
+      aiError: true,
+      createdAt: true,
+      completedAt: true,
+    },
+    with: { pullRequest: { columns: { number: true } } },
+  });
+  if (!run) return { recorded: false, reason: "run not found" };
+  if (run.status !== "completed") return { recorded: false, reason: `run is ${run.status}` };
+  if (!(await isMemoryEnabled(db, run.repositoryId))) return { recorded: false, reason: "memory is off" };
+  const key = `review:${run.id}`;
+  if (await eventExists(db, run.repositoryId, key)) return { recorded: false, reason: "already recorded" };
+
+  const rows = await db
+    .select({
+      fingerprint: schema.finding.fingerprint,
+      source: schema.finding.source,
+      ruleId: schema.finding.ruleId,
+      cwe: schema.finding.cwe,
+      title: schema.finding.title,
+      severity: schema.finding.severity,
+      filePath: schema.finding.filePath,
+      inDiff: schema.finding.inDiff,
+      aiVerdict: schema.finding.aiVerdict,
+    })
+    .from(schema.finding)
+    .where(eq(schema.finding.runId, run.id));
+  const findings = collapseRunFindings(rows);
+  const seenAt = run.completedAt ?? run.createdAt;
+  const prNumber = run.pullRequest?.number ?? null;
+
+  const ran = Object.entries(run.scannerStats ?? {})
+    .filter(([, s]) => s.status === "ok")
+    .map(([name]) => name);
+  const statements: Statement[] = [
+    eventInsert(db, {
+      repositoryId: run.repositoryId,
+      type: "review_completed",
+      sourceId: run.id,
+      prNumber,
+      commitSha: run.headSha,
+      data: {
+        trigger: run.trigger,
+        conclusion: run.conclusion,
+        ref: run.headRef,
+        counts: run.counts,
+        scanners: ran,
+        ai: run.agent ? (run.aiError ? "failed" : "ok") : "off",
+        findings: findings.length,
+        // More distinct findings than one review may add (MEMORY_FINDINGS_PER_RUN).
+        truncated: new Set(rows.map((r) => r.fingerprint)).size > findings.length,
+      },
+      observedAt: seenAt,
+      idempotencyKey: key,
+    }),
+    ...findings.map((f) => findingUpsert(db, run.repositoryId, { id: run.id, seenAt, prNumber }, f)),
+  ];
+  // One batch is one transaction: the event and the findings land together.
+  await db.batch(statements as [Statement, ...Statement[]]);
+  return { recorded: true, findings: findings.length };
+}
+
+/* ----------------------------- Pull requests ----------------------------- */
+
+/**
+ * A pull request was closed. Journal it, and when it merged, mark the
+ * findings its reviews established as fixed (see `fixedByMerge`).
+ */
+export async function recordPullRequestClosed(
+  db: MemoryDb,
+  input: { pullRequestId: string; merged: boolean; headSha: string; mergeCommitSha: string | null; closedAt: Date },
+): Promise<RecordResult> {
+  const pr = await db.query.pullRequest.findFirst({
+    where: eq(schema.pullRequest.id, input.pullRequestId),
+    columns: { id: true, repositoryId: true, number: true },
+  });
+  if (!pr) return { recorded: false, reason: "pull request not found" };
+  if (!(await isMemoryEnabled(db, pr.repositoryId))) return { recorded: false, reason: "memory is off" };
+  const key = `${input.merged ? "pr_merged" : "pr_closed"}:${pr.id}:${input.headSha}`;
+  if (await eventExists(db, pr.repositoryId, key)) return { recorded: false, reason: "already recorded" };
+
+  const runs = await db
+    .select({
+      id: schema.run.id,
+      headSha: schema.run.headSha,
+      scannerStats: schema.run.scannerStats,
+      ignorePaths: schema.run.ignorePaths,
+      completedAt: schema.run.completedAt,
+      createdAt: schema.run.createdAt,
+    })
+    .from(schema.run)
+    .where(and(eq(schema.run.pullRequestId, pr.id), eq(schema.run.status, "completed")))
+    .orderBy(asc(schema.run.createdAt));
+  const final = runs.at(-1);
+
+  let fixed: string[] = [];
+  let note: string | null = null;
+  if (input.merged && !final) note = "No completed review of this pull request";
+  else if (input.merged && final && final.headSha !== input.headSha) note = "The merged commit wasn't reviewed";
+  else if (input.merged && final && runs.length > 1) {
+    const earlier = await db
+      .selectDistinct({
+        fingerprint: schema.finding.fingerprint,
+        source: schema.finding.source,
+        filePath: schema.finding.filePath,
+      })
+      .from(schema.finding)
+      .where(
+        inArray(
+          schema.finding.runId,
+          db
+            .select({ id: schema.run.id })
+            .from(schema.run)
+            .where(
+              and(
+                eq(schema.run.pullRequestId, pr.id),
+                eq(schema.run.status, "completed"),
+                ne(schema.run.id, final.id),
+              ),
+            ),
+        ),
+      );
+    const latest = await db
+      .select({ fingerprint: schema.finding.fingerprint })
+      .from(schema.finding)
+      .where(eq(schema.finding.runId, final.id));
+    fixed = fixedByMerge(earlier, {
+      fingerprints: new Set(latest.map((r) => r.fingerprint)),
+      scannerStats: final.scannerStats,
+      ignorePaths: final.ignorePaths,
+    });
+  }
+
+  const finalAt = final ? (final.completedAt ?? final.createdAt) : input.closedAt;
+  const statements: Statement[] = [
+    eventInsert(db, {
+      repositoryId: pr.repositoryId,
+      type: input.merged ? "pr_merged" : "pr_closed",
+      sourceId: pr.id,
+      prNumber: pr.number,
+      commitSha: input.mergeCommitSha ?? input.headSha,
+      data: { headSha: input.headSha, reviews: runs.length, fixed: fixed.length, ...(note ? { note } : {}) },
+      observedAt: input.closedAt,
+      idempotencyKey: key,
+    }),
+    ...chunk(fixed, 80).map((fps) =>
+      db
+        .update(mf)
+        .set({
+          status: "resolved",
+          resolution: "fixed_in_pr",
+          resolvedAt: input.closedAt,
+          resolvedPrNumber: pr.number,
+          resolvedCommitSha: input.mergeCommitSha ?? input.headSha,
+          updatedAt: new Date(),
+        })
+        .where(
+          and(
+            eq(mf.repositoryId, pr.repositoryId),
+            inArray(mf.fingerprint, fps),
+            eq(mf.status, "open"),
+            // Not reported again by a later review elsewhere.
+            lte(mf.lastSeenAt, finalAt),
+          ),
+        ),
+    ),
+  ];
+  await db.batch(statements as [Statement, ...Statement[]]);
+  return { recorded: true, findings: fixed.length };
+}
+
+/* -------------------------------- Status --------------------------------- */
+
+export async function memoryStatus(db: MemoryDb, repositoryId: string) {
+  const [settings, toggles, findingCounts, reviewCount] = await Promise.all([
+    db.query.memorySettings.findFirst({ where: eq(schema.memorySettings.repositoryId, repositoryId) }),
+    db
+      .select({ type: schema.memoryEvent.type, observedAt: schema.memoryEvent.observedAt })
+      .from(schema.memoryEvent)
+      .where(
+        and(
+          eq(schema.memoryEvent.repositoryId, repositoryId),
+          inArray(schema.memoryEvent.type, ["memory_enabled", "memory_disabled"]),
+        ),
+      ),
+    db
+      .select({ status: mf.status, n: count(), recurrences: sum(mf.recurrences) })
+      .from(mf)
+      .where(eq(mf.repositoryId, repositoryId))
+      .groupBy(mf.status),
+    db
+      .select({ n: count() })
+      .from(schema.memoryEvent)
+      .where(and(eq(schema.memoryEvent.repositoryId, repositoryId), eq(schema.memoryEvent.type, "review_completed"))),
+  ]);
+  const byStatus = Object.fromEntries(findingCounts.map((r) => [r.status, r]));
+  return {
+    enabled: Boolean(settings?.enabled),
+    revision: settings?.revision ?? 0,
+    coverage: coveragePeriods(toggles as { type: "memory_enabled" | "memory_disabled"; observedAt: Date }[]),
+    reviews: reviewCount[0]?.n ?? 0,
+    findings: {
+      open: byStatus.open?.n ?? 0,
+      resolved: byStatus.resolved?.n ?? 0,
+      recurrences: findingCounts.reduce((a, r) => a + Number(r.recurrences ?? 0), 0),
+    },
+  };
+}
+
+/** Delete everything memory holds for a repository; the switch stays as it is. */
+export async function deleteMemory(db: MemoryDb, repositoryId: string): Promise<void> {
+  await db.batch([
+    db.delete(mf).where(eq(mf.repositoryId, repositoryId)),
+    // Keep the on/off journal: coverage stays explainable after a wipe.
+    db
+      .delete(schema.memoryEvent)
+      .where(
+        and(
+          eq(schema.memoryEvent.repositoryId, repositoryId),
+          sql`${schema.memoryEvent.type} NOT IN ('memory_enabled', 'memory_disabled')`,
+        ),
+      ),
+  ]);
+}

@@ -25,6 +25,7 @@ It is self-hostable and also offered as a hosted cloud, like PostHog. Scope is
 | Engine Worker `openvscan-engine` | `engine/` | `EngineApi` RPC entrypoint, `ReviewWorkflow` (Cloudflare Workflow), `ScanSandbox` (Durable Object + Container), `Outbound` (egress policy proxy). Owns every write to a run after creation. |
 | `@openvscan/core` | `packages/core` | Enums (statuses, phases, severities, scanners, credential kinds), review policy (`policy.ts`: triggers, models, focus presets, path globs, PR commands), severity helpers, agent review zod schema, AES-GCM `sealSecret`/`openSecret`, Codex `auth.json` parsing (`codex.ts`), review skills (`skills.ts` normalisation/frontmatter/URL rules, `skill-import.ts`, `builtin-skills.ts`), `EngineRpc` interface. |
 | `@openvscan/db` | `packages/db` | Drizzle `sqlite-core` schema + D1 migrations (shared by both Workers). |
+| `@openvscan/memory` | `packages/memory` | Repository memory (opt-in per repo): `recordReview`, `recordPullRequestClosed`, `setMemoryEnabled`, `memoryStatus`, `deleteMemory`; pure rules in `logic.ts` (`collapseRunFindings`, `fixedByMerge`, `coveragePeriods`). Used by both Workers. |
 | `@openvscan/github` | `packages/github` | Octokit App auth, webhook verify, scoped read-only tokens, check runs, reviews, summary comment upsert. Only this package imports octokit. |
 
 All packages are **source-only** (exports point at `src/index.ts`); there is no
@@ -212,6 +213,20 @@ OWNER/MEMBER/COLLABORATOR with push, or a bot) get scanners only, with
   - `finding`: `source` is a scanner or `ai`. Also `in_diff`, `fingerprint`,
     `ai_verdict` and `ai_reasoning`.
   - `run_log`
+- `memory.ts` (repository memory, all keyed by `repository_id`, cascade):
+  - `memory_settings`: `enabled` (default off) and `revision` for
+    compare-and-set toggles.
+  - `memory_event`: append-only journal (`memory_enabled/disabled`,
+    `review_completed`, `pr_merged`, `pr_closed`); unique
+    `(repository_id, idempotency_key)` makes replays no-ops.
+  - `memory_finding`: one row per finding fingerprint: first/last seen,
+    `run_count`, `pr_numbers`, `status` open/resolved, `recurrences`,
+    `resolution = fixed_in_pr` only when `fixedByMerge` holds (earlier
+    review of the PR reported it; final review of the merged head ran that
+    scanner `ok` without it; not AI; not ignored).
+  - Writes: engine step `memory:record` after `publish` (errors are logged,
+    never fail the run); web webhook on `pull_request.closed`. Each is one
+    D1 batch (a transaction) guarded by the journal key.
 - `integer({ mode: "timestamp" })` stores epoch **seconds**.
 - Read every generated migration. For a changed default or constraint,
   drizzle-kit rebuilds the table (`DROP TABLE` + rename). D1 ignores

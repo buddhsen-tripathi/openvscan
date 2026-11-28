@@ -16,6 +16,7 @@
     "@openvscan/core": "workspace:*",
     "@openvscan/db": "workspace:*",
     "@openvscan/github": "workspace:*",
+    "@openvscan/memory": "workspace:*",
     "drizzle-orm": "^0.45.4"
   },
   "devDependencies": {
