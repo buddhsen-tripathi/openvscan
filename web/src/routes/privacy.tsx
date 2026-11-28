@@ -25,30 +25,62 @@ const UPDATED = "28 November 2026";
 /** Companies that process data for the hosted service at openvscan.com. */
 const SUBPROCESSORS: {
   name: string;
+  entity: string;
+  logo: string;
   purpose: string;
+  services: { label: string; href: string }[];
   data: string;
-  href: string;
+  privacy: string;
 }[] = [
   {
-    name: "Cloudflare, Inc.",
+    name: "Cloudflare",
+    entity: "Cloudflare, Inc.",
+    logo: "cloudflare.svg",
     purpose:
-      "Hosting: the web app and review engine (Workers, Workflows), the database (D1), file storage (R2), the review sandboxes (Containers) and request logs.",
+      "Hosting: the web app and review engine, the database, file storage, the review sandboxes and request logs.",
+    services: [
+      { label: "Workers", href: "https://developers.cloudflare.com/workers/" },
+      {
+        label: "Workflows",
+        href: "https://developers.cloudflare.com/workflows/",
+      },
+      { label: "D1", href: "https://developers.cloudflare.com/d1/" },
+      { label: "R2", href: "https://developers.cloudflare.com/r2/" },
+      {
+        label: "Containers",
+        href: "https://developers.cloudflare.com/containers/",
+      },
+    ],
     data: "Everything listed on this page. Repository code only inside a run's sandbox, which is destroyed when the run ends.",
-    href: "https://www.cloudflare.com/privacypolicy/",
+    privacy: "https://www.cloudflare.com/privacypolicy/",
   },
   {
-    name: "WorkOS, Inc.",
+    name: "WorkOS",
+    entity: "WorkOS, Inc.",
+    logo: "workos.svg",
     purpose:
       "Sign-in and accounts: passwords, GitHub sign-in, sessions, and the verification and password-reset emails.",
+    services: [
+      { label: "AuthKit", href: "https://workos.com/docs/authkit" },
+      {
+        label: "User Management",
+        href: "https://workos.com/docs/user-management",
+      },
+    ],
     data: "Name, email address, sign-in method, session and IP address.",
-    href: "https://workos.com/privacy",
+    privacy: "https://workos.com/privacy",
   },
   {
-    name: "Google LLC (OSV.dev)",
+    name: "OSV.dev",
+    entity: "Google LLC",
+    logo: "google.svg",
     purpose:
       "Vulnerability lookups by OSV-Scanner during a review's scan step.",
+    services: [
+      { label: "OSV API", href: "https://google.github.io/osv.dev/api/" },
+    ],
     data: "Package names and versions from your lockfiles. No source code.",
-    href: "https://policies.google.com/privacy",
+    privacy: "https://policies.google.com/privacy",
   },
 ];
 
@@ -77,10 +109,13 @@ function PrivacyPage() {
           <h1 className="font-editorial text-[46px] leading-[1.02] text-ink sm:text-[62px]">
             Privacy
           </h1>
-          <p className="mt-5 text-[17px] leading-[1.65] text-stone">
+          <p className="mt-3 font-mono text-[12px] tracking-[0.04em] text-pebble">
+            Last updated {UPDATED}
+          </p>
+          <p className="mt-6 text-[17px] leading-[1.65] text-stone">
             This page covers the hosted service at openvscan.com. If you run
             OpenVScan yourself, your data stays on your own Cloudflare account
-            and none of this applies. Last updated {UPDATED}.
+            and none of this applies.
           </p>
 
           <Section title="Who runs it">
@@ -140,16 +175,43 @@ function PrivacyPage() {
               {SUBPROCESSORS.map((s) => (
                 <div
                   key={s.name}
-                  className="grid gap-2 border-b border-rule px-5 py-4 last:border-b-0 sm:grid-cols-[180px_minmax(0,1fr)] sm:gap-6"
+                  className="grid gap-3 border-b border-rule px-5 py-5 last:border-b-0 sm:grid-cols-[180px_minmax(0,1fr)] sm:gap-6"
                 >
-                  <div className="text-[15px] font-medium text-ink">
-                    <A href={s.href}>{s.name}</A>
+                  <div className="flex items-start gap-3">
+                    <img
+                      src={`/logos/${s.logo}`}
+                      alt=""
+                      width={24}
+                      height={24}
+                      className="mt-0.5 size-6 shrink-0 object-contain"
+                    />
+                    <div className="min-w-0">
+                      <div className="text-[15px] font-medium text-ink">
+                        {s.name}
+                      </div>
+                      <div className="text-[12.5px] text-pebble">
+                        {s.entity}
+                      </div>
+                    </div>
                   </div>
-                  <div className="space-y-1.5 text-[14.5px] leading-[1.6]">
+                  <div className="space-y-2 text-[14.5px] leading-[1.6]">
                     <p className="text-ink-2">{s.purpose}</p>
+                    <p className="text-[13.5px] text-stone">
+                      {s.services.map((v, i) => (
+                        <span key={v.label}>
+                          {i > 0 && (
+                            <span className="px-1.5 text-pebble">·</span>
+                          )}
+                          <A href={v.href}>{v.label}</A>
+                        </span>
+                      ))}
+                    </p>
                     <p className="text-stone">
                       <span className="text-pebble">Data: </span>
                       {s.data}
+                    </p>
+                    <p className="text-[13.5px]">
+                      <A href={s.privacy}>{s.name} privacy policy ↗</A>
                     </p>
                   </div>
                 </div>
