@@ -46,15 +46,17 @@ export function Hero() {
       <Container>
         <Reveal className="mx-auto flex max-w-[920px] flex-col items-center text-center">
           <p className="text-[14px] text-stone">
-            Open source · AGPL-3.0 · for GitHub pull requests
+            Open source · AGPL-3.0
           </p>
           <h1 className="mt-5 font-editorial text-[52px] leading-[0.98] text-ink sm:text-[78px] lg:text-[92px]">
             Security review for every pull request
           </h1>
-          <p className="mt-6 max-w-[620px] text-[17px] leading-[1.6] text-stone sm:text-[19px]">
-            Open-source scanners check the change. Your own Claude Code, Codex
-            or Cursor triages what they find and reads the diff. The result
-            lands on the pull request as a check and review comments.
+          <p className="mt-6 max-w-[640px] text-[17px] leading-[1.6] text-stone sm:text-[19px]">
+            Open-source scanners check the change. Your own{" "}
+            <AgentName agent="claude" />, <AgentName agent="codex" /> or{" "}
+            <AgentName agent="cursor" /> triages what they find and reads the
+            diff. The result lands on the pull request as a check and review
+            comments.
           </p>
           <div className="mt-9 flex flex-wrap justify-center gap-3">
             <Button href={INSTALL_HREF} arrow>
@@ -87,6 +89,22 @@ export function Hero() {
   );
 }
 
+/** An agent's mark and name, inline in running text. */
+function AgentName({ agent }: { agent: AgentProvider }) {
+  return (
+    <span className="inline-flex items-baseline gap-[0.3em] whitespace-nowrap text-ink-2">
+      <AgentLogo
+        agent={agent}
+        className={cn(
+          "size-[0.95em] translate-y-[0.14em] self-baseline",
+          agent !== "claude" && "text-ink",
+        )}
+      />
+      {AGENT_INFO[agent].label}
+    </span>
+  );
+}
+
 /** The frosted rim around a card floating on a gradient panel. */
 function Frame({
   className,
@@ -109,17 +127,26 @@ function Frame({
 
 /* ------------------------ Built on open-source scanners -------------------- */
 
-const SCANNERS: { name: string; what: string; logo: string; href: string }[] = [
+/** `dark`: the logo has a light-ink copy (`<name>-dark.svg`) for the dark theme. */
+const SCANNERS: {
+  name: string;
+  what: string;
+  logo: string;
+  dark?: boolean;
+  href: string;
+}[] = [
   {
     name: "OpenGrep",
     what: "code",
     logo: "opengrep.svg",
+    dark: true,
     href: "/docs/scanners#opengrep",
   },
   {
     name: "OSV-Scanner",
     what: "dependencies",
     logo: "osv.svg",
+    dark: true,
     href: "/docs/scanners#osv-scanner",
   },
   {
@@ -132,6 +159,7 @@ const SCANNERS: { name: string; what: string; logo: string; href: string }[] = [
     name: "Trivy",
     what: "infrastructure",
     logo: "trivy.svg",
+    dark: true,
     href: "/docs/scanners#trivy",
   },
   {
@@ -154,18 +182,12 @@ const SCANNERS: { name: string; what: string; logo: string; href: string }[] = [
   },
 ];
 
-const AGENTS: { agent: AgentProvider; what: string }[] = [
-  { agent: "claude", what: "Claude Pro or Max, or an API key" },
-  { agent: "codex", what: "ChatGPT login or an API key" },
-  { agent: "cursor", what: "Cursor API key" },
-];
-
 /** Gitleaks' logo is the ASCII drawing at the top of its README. */
 function GitleaksMark() {
   return (
     <pre
       aria-hidden="true"
-      className="font-mono text-[7.5px] leading-[1.05] text-[#16150f]"
+      className="font-mono text-[9px] leading-[1.05] text-ink"
     >
       {GITLEAKS_ASCII}
     </pre>
@@ -180,23 +202,24 @@ const GITLEAKS_ASCII = [
   "└─░───┘",
 ].join("\n");
 
-/** A logo on a white tile, so every mark keeps its own colours in both themes. */
-function LogoTile({
-  children,
-  className,
-}: {
-  children: ReactNode;
-  className?: string;
-}) {
+/** A scanner's logo, with its dark-theme copy when it has one. */
+function ScannerLogo({ logo, dark }: { logo: string; dark?: boolean }) {
+  const img = (src: string, className?: string) => (
+    <img
+      src={`/logos/${src}`}
+      alt=""
+      width={40}
+      height={40}
+      loading="lazy"
+      className={cn("size-10 object-contain", className)}
+    />
+  );
+  if (!dark) return img(logo, logo === "poutine.png" ? "rounded-[8px]" : "");
   return (
-    <span
-      className={cn(
-        "grid size-14 place-items-center rounded-[14px] bg-white shadow-[0_0_0_1px_rgb(18_17_15/0.08),0_1px_2px_rgb(18_17_15/0.06)] transition-transform duration-200 group-hover:-translate-y-0.5 dark:shadow-[0_0_0_1px_rgb(255_255_255/0.1)]",
-        className,
-      )}
-    >
-      {children}
-    </span>
+    <>
+      {img(logo, "dark:hidden")}
+      {img(logo.replace(".svg", "-dark.svg"), "hidden dark:block")}
+    </>
   );
 }
 
@@ -224,65 +247,19 @@ export function ScannerRow() {
               href={s.href}
               className="group flex flex-col items-center text-center focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-brand"
             >
-              <LogoTile>
+              <span className="grid size-12 place-items-center transition-transform duration-200 group-hover:-translate-y-0.5">
                 {s.logo ? (
-                  <img
-                    src={`/logos/${s.logo}`}
-                    alt=""
-                    width={32}
-                    height={32}
-                    loading="lazy"
-                    className={cn(
-                      "size-8 object-contain",
-                      s.name === "poutine" && "rounded-[6px]",
-                    )}
-                  />
+                  <ScannerLogo logo={s.logo} dark={s.dark} />
                 ) : (
                   <GitleaksMark />
                 )}
-              </LogoTile>
+              </span>
               <span className="mt-3.5 font-display text-[19px] tracking-[-0.02em] text-ink-2 transition-colors group-hover:text-ink">
                 {s.name}
               </span>
               <span className="mt-1 font-mono text-[11px] tracking-[0.04em] text-pebble">
                 {s.what}
               </span>
-            </a>
-          ))}
-        </Reveal>
-
-        <Reveal className="mx-auto mt-24 max-w-[620px] text-center">
-          <h3 className="font-editorial text-[30px] leading-[1.1] text-ink sm:text-[36px]">
-            Reviewed by the agent you already use
-          </h3>
-          <p className="mt-4 text-[16px] leading-[1.6] text-stone">
-            Connect your own Claude Code, Codex or Cursor. It triages what the
-            scanners found and reads the diff for what they can&apos;t see.
-          </p>
-        </Reveal>
-        <Reveal
-          delay={0.06}
-          className="mx-auto mt-12 grid max-w-[760px] grid-cols-1 gap-8 sm:grid-cols-3"
-        >
-          {AGENTS.map((a) => (
-            <a
-              key={a.agent}
-              href="/docs/agent-credentials"
-              className="group flex flex-col items-center text-center focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-brand"
-            >
-              <LogoTile className="size-16 rounded-[16px]">
-                <AgentLogo
-                  agent={a.agent}
-                  className={cn(
-                    "size-8",
-                    a.agent !== "claude" && "text-[#16150f]",
-                  )}
-                />
-              </LogoTile>
-              <span className="mt-3.5 font-display text-[19px] tracking-[-0.02em] text-ink-2 transition-colors group-hover:text-ink">
-                {AGENT_INFO[a.agent].label}
-              </span>
-              <span className="mt-1 text-[13px] text-pebble">{a.what}</span>
             </a>
           ))}
         </Reveal>
