@@ -45,9 +45,7 @@ export function Hero() {
     <section className="pt-[120px] sm:pt-[150px]">
       <Container>
         <Reveal className="mx-auto flex max-w-[920px] flex-col items-center text-center">
-          <p className="text-[14px] text-stone">
-            Open source · AGPL-3.0
-          </p>
+          <p className="text-[14px] text-stone">Open source · AGPL-3.0</p>
           <h1 className="mt-5 font-editorial text-[52px] leading-[0.98] text-ink sm:text-[78px] lg:text-[92px]">
             Security review for every pull request
           </h1>
