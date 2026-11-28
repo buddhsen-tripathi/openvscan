@@ -226,6 +226,8 @@ export function agentInvocation(
   kind: CredentialKind,
   model: string | null,
   standIn?: string,
+  /** The one-line task; the prompt file holds the rest. */
+  task: string = SHORT_TASK,
 ): AgentInvocation {
   if (provider === "claude") {
     const env: Record<string, string> = {
@@ -249,7 +251,7 @@ export function agentInvocation(
         "--no-session-persistence",
         ...(model ? ["--model", model] : []),
         "--",
-        SHORT_TASK,
+        task,
       ],
       env,
     };
@@ -272,7 +274,7 @@ export function agentInvocation(
         "--workspace",
         WORK_DIR,
         ...(model ? ["--model", model] : []),
-        SHORT_TASK,
+        task,
       ],
       env: { HOME: CURSOR_HOME },
     };
@@ -302,7 +304,7 @@ export function agentInvocation(
       "--config",
       'cli_auth_credentials_store="file"',
       "--",
-      SHORT_TASK,
+      task,
     ],
     env,
   };

@@ -1,3 +1,4 @@
+import { env } from "cloudflare:workers";
 import {
   PR_COMMAND_INFO,
   PR_COMMANDS,
@@ -17,7 +18,7 @@ import {
   reactToComment,
   verifyWebhookSignature,
 } from "@openvscan/github";
-import { recordPullRequestClosed } from "@openvscan/memory";
+import { type ChangedFile, recordPullRequestClosed } from "@openvscan/memory";
 import { createFileRoute } from "@tanstack/react-router";
 import { and, eq, inArray } from "drizzle-orm";
 import { appOrigin } from "@/lib/auth";
@@ -185,6 +186,12 @@ async function handlePullRequest(payload: PullRequestPayload) {
       closedAt: payload.pull_request.closed_at
         ? new Date(payload.pull_request.closed_at)
         : new Date(),
+      // The final review's file list: removed or renamed files make
+      // observations that cite them stale.
+      loadChangedFiles: async (runId) => {
+        const obj = await env.ARTIFACTS.get(`runs/${runId}/files.json`);
+        return obj ? ((await obj.json()) as ChangedFile[]) : null;
+      },
     }).catch((err) =>
       // Optional: memory never fails the webhook.
       console.error("memory: recording the closed pull request failed", err),

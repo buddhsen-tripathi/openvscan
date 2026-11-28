@@ -25,7 +25,7 @@ It is self-hostable and also offered as a hosted cloud, like PostHog. Scope is
 | Engine Worker `openvscan-engine` | `engine/` | `EngineApi` RPC entrypoint, `ReviewWorkflow` (Cloudflare Workflow), `ScanSandbox` (Durable Object + Container), `Outbound` (egress policy proxy). Owns every write to a run after creation. |
 | `@openvscan/core` | `packages/core` | Enums (statuses, phases, severities, scanners, credential kinds), review policy (`policy.ts`: triggers, models, focus presets, path globs, PR commands), severity helpers, agent review zod schema, AES-GCM `sealSecret`/`openSecret`, Codex `auth.json` parsing (`codex.ts`), review skills (`skills.ts` normalisation/frontmatter/URL rules, `skill-import.ts`, `builtin-skills.ts`), `EngineRpc` interface. |
 | `@openvscan/db` | `packages/db` | Drizzle `sqlite-core` schema + D1 migrations (shared by both Workers). |
-| `@openvscan/memory` | `packages/memory` | Repository memory (opt-in per repo): `recordReview`, `recordPullRequestClosed`, `setMemoryEnabled`, `memoryStatus`, `deleteMemory`; pure rules in `logic.ts` (`collapseRunFindings`, `fixedByMerge`, `coveragePeriods`). Used by both Workers. |
+| `@openvscan/memory` | `packages/memory` | Repository memory (opt-in per repo): `record.ts` (`recordReview`, `recordPullRequestClosed`, `setMemoryEnabled`, `memoryStatus`, `deleteMemory`), `items.ts` (observations: engine fixes/patterns, `actOnItem`, `addObservation`, `actOnFinding`, sweeps, staleness), `extraction.ts` (`requestExtraction`, `saveExtraction`); pure rules in `logic.ts` (`collapseRunFindings`, `fixedByMerge`, `coveragePeriods`, `recurringPatterns`, `validateProposals`). Used by both Workers. |
 | `@openvscan/github` | `packages/github` | Octokit App auth, webhook verify, scoped read-only tokens, check runs, reviews, summary comment upsert. Only this package imports octokit. |
 
 All packages are **source-only** (exports point at `src/index.ts`); there is no
@@ -38,7 +38,7 @@ pull_request webhook ─► web: upsert pull_request, dedupe by head sha,
                         cancel superseded runs, insert run (policy snapshot),
                         ENGINE.startRun(runId)
 engine ReviewWorkflow (id = runId), each step durable + retried:
-  load → github:check-run → github:diff (PR files → R2 diff.json / pr.diff)
+  load → github:check-run → github:diff (PR files → R2 diff.json / pr.diff / files.json)
   → sandbox:checkout (git fetch head sha; a PR also fetches its own commits,
     --shallow-exclude=base then --deepen=1, and writes HISTORY_RANGE for
     Gitleaks; falls back to depth 1; egress = checkout)
@@ -224,9 +224,32 @@ OWNER/MEMBER/COLLABORATOR with push, or a bot) get scanners only, with
     `resolution = fixed_in_pr` only when `fixedByMerge` holds (earlier
     review of the PR reported it; final review of the merged head ran that
     scanner `ok` without it; not AI; not ignored).
+    `introduced_pr_number` = first PR whose diff it sat on (`in_diff`).
+    `human_verdict` is a maintainer's verdict: context, never a suppression.
+  - `memory_item` + `memory_version` (immutable text, one row per edit) +
+    `memory_evidence` (PRs, commits, fingerprints, file ranges;
+    `supports`/`contradicts`): observations of type `remediation`,
+    `recurring_pattern` (engine, verified), `convention`, `architecture`
+    (maintainer = verified, agent = `candidate`). Status candidate →
+    verified/rejected, verified → stale/archived. An item with a
+    `dedupe_key` has its id derived from it (`itemIdFor`), so re-writing a
+    draft is a no-op on every primary key. Maintainer actions compare-and-set
+    on `current_version` + `status` (`MemoryItemConflictError`). Only
+    `verified` items may ever reach a reviewer.
+  - `memory_feedback`: audit trail of item/finding actions; kept on item
+    delete with the reason dropped.
+  - `memory_extraction`: one per merged PR, on request only. `MemoryWorkflow`
+    (engine, `MEMORY_WORKFLOW`, instance `<id>-<attempt>`) gives the repo's
+    agent only `pr.diff` of the final review of the merged head (no
+    checkout, egress = agent), reads `memory.json` (`MemoryProposalSchema`),
+    keeps what `validateProposals` passes (evidence in changed files; no
+    links, directives or credentials; ≤5) as candidates. Raw output is not
+    kept.
   - Writes: engine step `memory:record` after `publish` (errors are logged,
-    never fail the run); web webhook on `pull_request.closed`. Each is one
-    D1 batch (a transaction) guarded by the journal key.
+    never fail the run; also sweeps expired candidates/verified notes and
+    re-derives patterns); web webhook on `pull_request.closed` (fixes,
+    remediation items, stale items via the final run's R2 `files.json`).
+    Each is one D1 batch (a transaction) guarded by the journal key.
 - `integer({ mode: "timestamp" })` stores epoch **seconds**.
 - Read every generated migration. For a changed default or constraint,
   drizzle-kit rebuilds the table (`DROP TABLE` + rename). D1 ignores
@@ -307,6 +330,9 @@ OWNER/MEMBER/COLLABORATOR with push, or a bot) get scanners only, with
 | `web/src/routes/api/github/webhook.ts` | `pull_request` (per-repo `review_trigger`), `issue_comment` (`@<app> review/pause/resume/help`, write access only), `check_run` (re-run), installation events |
 | `web/src/routes/api/github/setup.ts` | install callback (`syncInstallation`: personal owner or org admin only; first owner keeps it) |
 | `engine/src/workflow.ts` | the pipeline |
+| `engine/src/memory-workflow.ts` | memory extraction (`MemoryWorkflow`), prompt in `memory-agent.ts` |
+| `engine/src/credential.ts` | `prepareAgentAccess`: the owner's agent credential → egress policy + sandbox placeholders (review and extraction) |
+| `web/lib/memory-server.ts` | Memory tab: status, observations, finding verdicts, learn from a merged PR |
 | `engine/src/scanners/` | one file per scanner (`ScannerSpec`: argv, ok exit codes, egress, parser); `index.ts` registry, `skipReason`, cap 500/scanner |
 | `engine/src/diff.ts` | PR patch → commentable lines, `in_diff`, unified diff for the agent |
 | `engine/src/report.ts` | conclusion, check output, annotations, inline comments, summary markdown (sanitized) |

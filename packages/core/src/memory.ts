@@ -1,3 +1,5 @@
+import { z } from "zod";
+
 /**
  * Repository memory: an opt-in, per-repository record of what reviews have
  * found and what was fixed. Memory is context for reviewers, never policy:
@@ -7,6 +9,7 @@
 /** What the event journal records. `idempotency_key` makes each one land once. */
 export const MEMORY_EVENT_TYPES = [
   "memory_enabled",
+  "memory_cleared",
   "memory_disabled",
   "review_completed",
   "pr_merged",
@@ -27,9 +30,132 @@ export type MemoryFindingStatus = (typeof MEMORY_FINDING_STATUSES)[number];
  * pull request reported it, the same scanner ran cleanly on the reviewed
  * head and no longer did, and that head is what merged. The engine
  * establishes this itself; a finding merely going missing doesn't count.
+ * `maintainer_confirmed`: a maintainer marked the fix as accepted.
  */
-export const MEMORY_RESOLUTIONS = ["fixed_in_pr"] as const;
+export const MEMORY_RESOLUTIONS = ["fixed_in_pr", "maintainer_confirmed"] as const;
 export type MemoryResolution = (typeof MEMORY_RESOLUTIONS)[number];
 
 /** Pull request numbers kept per finding, newest last. */
 export const MEMORY_PR_LIST_LIMIT = 20;
+
+/* ------------------------------ Observations ----------------------------- */
+
+/**
+ * What an observation is about.
+ * - `convention`: how this codebase does something (e.g. tenant scoping).
+ * - `architecture`: how parts fit together (e.g. billing goes through X).
+ * - `remediation`: a fix a merged pull request made, established by the engine.
+ * - `recurring_pattern`: the same class of finding introduced by different
+ *   pull requests in one area, established by the engine.
+ */
+export const MEMORY_ITEM_TYPES = ["convention", "architecture", "remediation", "recurring_pattern"] as const;
+export type MemoryItemType = (typeof MEMORY_ITEM_TYPES)[number];
+
+export const MEMORY_ITEM_TYPE_INFO: Record<MemoryItemType, { label: string; plural: string }> = {
+  convention: { label: "Convention", plural: "Conventions" },
+  architecture: { label: "Architecture", plural: "Architecture" },
+  remediation: { label: "Fix", plural: "Fixes" },
+  recurring_pattern: { label: "Recurring pattern", plural: "Recurring patterns" },
+};
+
+/**
+ * Lifecycle. Only `verified` observations ever reach a reviewer.
+ * candidate → verified | rejected; verified → stale | archived;
+ * stale → verified (re-confirmed) | archived; archived → candidate.
+ */
+export const MEMORY_ITEM_STATUSES = ["candidate", "verified", "stale", "archived", "rejected"] as const;
+export type MemoryItemStatus = (typeof MEMORY_ITEM_STATUSES)[number];
+
+/** Who produced a version: the engine from its own records, a maintainer, or the extraction agent. */
+export const MEMORY_PRODUCERS = ["engine", "maintainer", "agent"] as const;
+export type MemoryProducer = (typeof MEMORY_PRODUCERS)[number];
+
+/**
+ * - `established`: the engine verified it, or a maintainer wrote or confirmed it.
+ * - `likely`: an agent proposed it from one merged pull request.
+ */
+export const MEMORY_CONFIDENCE = ["established", "likely"] as const;
+export type MemoryConfidence = (typeof MEMORY_CONFIDENCE)[number];
+
+export const MEMORY_EVIDENCE_KINDS = ["pull_request", "commit", "finding", "file"] as const;
+export type MemoryEvidenceKind = (typeof MEMORY_EVIDENCE_KINDS)[number];
+
+export const MEMORY_EVIDENCE_RELATIONS = ["supports", "contradicts"] as const;
+export type MemoryEvidenceRelation = (typeof MEMORY_EVIDENCE_RELATIONS)[number];
+
+/** Maintainer actions on an observation; each is journaled in `memory_feedback`. */
+export const MEMORY_ITEM_ACTIONS = ["confirm", "reject", "correct", "archive", "restore", "revalidate", "delete"] as const;
+export type MemoryItemAction = (typeof MEMORY_ITEM_ACTIONS)[number];
+
+/** A maintainer's verdict on a finding in the history: triage context, never a suppression. */
+export const MEMORY_FINDING_VERDICTS = ["confirmed", "false_positive"] as const;
+export type MemoryFindingVerdict = (typeof MEMORY_FINDING_VERDICTS)[number];
+
+/** Maintainer actions on a finding in the history. */
+export const MEMORY_FINDING_ACTIONS = ["confirm", "false_positive", "accept_fix", "clear"] as const;
+export type MemoryFindingAction = (typeof MEMORY_FINDING_ACTIONS)[number];
+
+export const MEMORY_EXTRACTION_STATUSES = ["queued", "running", "completed", "failed"] as const;
+export type MemoryExtractionStatus = (typeof MEMORY_EXTRACTION_STATUSES)[number];
+
+export const MEMORY_LIMITS = {
+  statement: 400,
+  rationale: 800,
+  /** Paths or globs an observation applies to. */
+  scopePaths: 8,
+  evidence: 8,
+  candidatesPerExtraction: 5,
+  /** Unreviewed candidates are deleted after this many days. */
+  candidateTtlDays: 180,
+  /** Conventions and architecture notes need re-confirming after this many days. */
+  verifiedTtlDays: 365,
+  /** Fixes recorded as observations per merged pull request (most severe first). */
+  remediationsPerMerge: 10,
+} as const;
+
+/* ------------------------------ Extraction ------------------------------- */
+
+/**
+ * What the extraction agent may write: conventions and architecture notes it
+ * read in one merged pull request's diff, each resting on lines of that diff.
+ * Untrusted until the engine has validated it (`validateProposals`), and
+ * even then only a candidate until a maintainer confirms it.
+ */
+export const MemoryProposalSchema = z.object({
+  observations: z
+    .array(
+      z.object({
+        type: z.enum(["convention", "architecture"]),
+        statement: z.string().trim().min(1).max(MEMORY_LIMITS.statement),
+        rationale: z.string().trim().max(MEMORY_LIMITS.rationale).optional(),
+        /** Files or globs it applies to, relative to the repository root. */
+        paths: z.array(z.string().trim().min(1).max(300)).max(MEMORY_LIMITS.scopePaths).default([]),
+        evidence: z
+          .array(
+            z.object({
+              path: z.string().trim().min(1).max(500),
+              line: z.number().int().positive().optional(),
+              endLine: z.number().int().positive().optional(),
+            }),
+          )
+          .min(1)
+          .max(MEMORY_LIMITS.evidence),
+      }),
+    )
+    // More than are kept, so one extra proposal doesn't fail the whole file.
+    .max(20),
+});
+export type MemoryProposal = z.infer<typeof MemoryProposalSchema>;
+export type MemoryProposalObservation = MemoryProposal["observations"][number];
+
+export const MEMORY_PROPOSAL_FORMAT = `{
+  "observations": [
+    {
+      "type": "convention" | "architecture",
+      "statement": "One sentence, at most ${MEMORY_LIMITS.statement} characters: how this codebase does something.",
+      "rationale": "Optional: why, from the diff.",
+      "paths": ["src/api/**"],
+      "evidence": [{ "path": "src/api/orders.ts", "line": 42, "endLine": 48 }]
+    }
+  ]
+}`;

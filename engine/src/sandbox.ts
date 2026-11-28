@@ -91,6 +91,16 @@ export async function runBoxes(env: Env, runId: string): Promise<RunBoxes> {
   return { scan: daytona, agent: cf, all: [daytona, cf] };
 }
 
+/**
+ * A sandbox for agent work outside a review (memory extraction), on the
+ * backend that runs review agents: Cloudflare, unless Daytona runs
+ * everything (`full` mode).
+ */
+export function agentBoxFor(env: Env, name: string): Box {
+  const cfg = sandboxConfig(env);
+  return cfg.provider === "daytona" && cfg.mode === "full" ? new DaytonaBox(daytonaSettings(env), name) : cloudflareBox(env, name);
+}
+
 /** The Daytona API key a user saved in Settings, decrypted. */
 export async function userDaytonaKey(env: Env, userId: string): Promise<string> {
   const account = await getDb(env).query.sandboxAccount.findFirst({

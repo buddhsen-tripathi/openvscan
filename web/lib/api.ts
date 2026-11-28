@@ -20,7 +20,18 @@ import {
   syncGithub,
   updateRepositorySettings,
 } from "@/lib/github-server";
-import { clearMemory, getMemory, setMemory } from "@/lib/memory-server";
+import {
+  actOnMemoryFinding,
+  actOnMemoryItem,
+  addMemoryObservation,
+  clearMemory,
+  getMemory,
+  getMemoryFindings,
+  getMemoryItems,
+  getMemorySources,
+  learnFromPullRequest,
+  setMemory,
+} from "@/lib/memory-server";
 import {
   deleteDaytonaKey,
   getSandboxSettings,
@@ -54,6 +65,12 @@ const queryKeys = {
   credentials: ["credentials"] as const,
   sandbox: ["sandbox"] as const,
   memory: (repositoryId: string) => ["memory", repositoryId] as const,
+  memoryItems: (repositoryId: string) =>
+    ["memory", repositoryId, "items"] as const,
+  memoryFindings: (repositoryId: string) =>
+    ["memory", repositoryId, "findings"] as const,
+  memorySources: (repositoryId: string) =>
+    ["memory", repositoryId, "sources"] as const,
   github: ["github"] as const,
   connectableRepos: ["github", "connectable"] as const,
   repositories: ["repositories"] as const,
@@ -218,6 +235,88 @@ export function useClearMemoryMutation(repositoryId: string) {
       queryClient.invalidateQueries({
         queryKey: queryKeys.memory(repositoryId),
       }),
+  });
+}
+
+export function useMemoryItemsQuery(repositoryId: string, enabled = true) {
+  return useQuery({
+    queryKey: queryKeys.memoryItems(repositoryId),
+    queryFn: () => getMemoryItems({ data: repositoryId }),
+    enabled,
+  });
+}
+
+export function useMemoryFindingsQuery(repositoryId: string, enabled = true) {
+  return useQuery({
+    queryKey: queryKeys.memoryFindings(repositoryId),
+    queryFn: () => getMemoryFindings({ data: repositoryId }),
+    enabled,
+  });
+}
+
+export function useMemorySourcesQuery(repositoryId: string, enabled = true) {
+  return useQuery({
+    queryKey: queryKeys.memorySources(repositoryId),
+    queryFn: () => getMemorySources({ data: repositoryId }),
+    enabled,
+    // Follow extractions while one is queued or running.
+    refetchInterval: (q) =>
+      q.state.data?.pullRequests.some(
+        (p) =>
+          p.extraction?.status === "queued" ||
+          p.extraction?.status === "running",
+      )
+        ? 5000
+        : false,
+  });
+}
+
+/** Everything under the repository's memory key: status, items, findings, sources. */
+function useInvalidateMemory(repositoryId: string) {
+  const queryClient = useQueryClient();
+  return () =>
+    queryClient.invalidateQueries({ queryKey: queryKeys.memory(repositoryId) });
+}
+
+export function useMemoryItemMutation(repositoryId: string) {
+  const invalidate = useInvalidateMemory(repositoryId);
+  return useMutation({
+    mutationFn: (
+      d: Omit<Parameters<typeof actOnMemoryItem>[0]["data"], "repositoryId">,
+    ) => actOnMemoryItem({ data: { repositoryId, ...d } }),
+    onSettled: invalidate,
+  });
+}
+
+export function useAddObservationMutation(repositoryId: string) {
+  const invalidate = useInvalidateMemory(repositoryId);
+  return useMutation({
+    mutationFn: (
+      d: Omit<
+        Parameters<typeof addMemoryObservation>[0]["data"],
+        "repositoryId"
+      >,
+    ) => addMemoryObservation({ data: { repositoryId, ...d } }),
+    onSuccess: invalidate,
+  });
+}
+
+export function useMemoryFindingMutation(repositoryId: string) {
+  const invalidate = useInvalidateMemory(repositoryId);
+  return useMutation({
+    mutationFn: (
+      d: Omit<Parameters<typeof actOnMemoryFinding>[0]["data"], "repositoryId">,
+    ) => actOnMemoryFinding({ data: { repositoryId, ...d } }),
+    onSettled: invalidate,
+  });
+}
+
+export function useLearnMutation(repositoryId: string) {
+  const invalidate = useInvalidateMemory(repositoryId);
+  return useMutation({
+    mutationFn: (pullRequestId: string) =>
+      learnFromPullRequest({ data: { repositoryId, pullRequestId } }),
+    onSettled: invalidate,
   });
 }
 

@@ -172,7 +172,7 @@ function RepositoryDetailPage() {
       {tab === "settings" ? (
         <SettingsForm repo={repo} />
       ) : tab === "memory" ? (
-        <RepositoryMemory repositoryId={repo.id} />
+        <RepositoryMemory repositoryId={repo.id} fullName={repo.fullName} />
       ) : (
         <div className="grid items-start gap-6 xl:grid-cols-[minmax(0,1fr)_360px]">
           <div className="min-w-0 space-y-6">

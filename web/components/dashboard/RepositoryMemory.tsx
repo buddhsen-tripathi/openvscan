@@ -6,6 +6,8 @@ import {
   useMemoryQuery,
   useSetMemoryMutation,
 } from "@/lib/api";
+import { MemoryFindings } from "./MemoryFindings";
+import { MemoryLearn, MemoryObservations } from "./MemoryItems";
 import { Loading, Notice, Panel, SettingRow, StatStrip, Switch } from "./ui";
 
 type Memory = NonNullable<ReturnType<typeof useMemoryQuery>["data"]>;
@@ -31,7 +33,13 @@ function coverageText(coverage: Memory["coverage"]): string {
     .join(", ");
 }
 
-export function RepositoryMemory({ repositoryId }: { repositoryId: string }) {
+export function RepositoryMemory({
+  repositoryId,
+  fullName,
+}: {
+  repositoryId: string;
+  fullName: string;
+}) {
   const { data, isLoading } = useMemoryQuery(repositoryId);
   const toggle = useSetMemoryMutation(repositoryId);
   const clear = useClearMemoryMutation(repositoryId);
@@ -39,14 +47,17 @@ export function RepositoryMemory({ repositoryId }: { repositoryId: string }) {
 
   if (isLoading || !data) return <Loading className="py-10" />;
   const hasData =
-    data.reviews > 0 || data.findings.open > 0 || data.findings.resolved > 0;
+    data.reviews > 0 ||
+    data.findings.open > 0 ||
+    data.findings.resolved > 0 ||
+    Object.values(data.items).some((n) => n > 0);
 
   return (
     <div className="space-y-6">
       <Panel>
         <SettingRow
           title="Keep a memory of this repository"
-          description="Records what each review found, and which findings a merged pull request fixed. Memory is context for reviewers, never policy: it can't change scanner settings, severities or whether a check fails."
+          description="Records what each review found, which findings a merged pull request fixed, and notes on how this codebase works. Memory is context for reviewers, never policy: it can't change scanner settings, severities or whether a check fails."
         >
           <span className="inline-flex items-center gap-2">
             {toggle.isPending && (
@@ -105,11 +116,21 @@ export function RepositoryMemory({ repositoryId }: { repositoryId: string }) {
         />
       )}
 
+      {(data.enabled || hasData) && (
+        <>
+          <MemoryObservations repositoryId={repositoryId} fullName={fullName} />
+          {data.enabled && (
+            <MemoryLearn repositoryId={repositoryId} fullName={fullName} />
+          )}
+          <MemoryFindings repositoryId={repositoryId} />
+        </>
+      )}
+
       {hasData && (
         <Panel className="border-destructive/30">
           <SettingRow
             title="Delete memory"
-            description="Removes everything recorded for this repository. The on/off history stays, so coverage still adds up. This can't be undone."
+            description="Removes everything recorded for this repository: findings, observations and your verdicts. The on/off history stays, so coverage still adds up. This can't be undone."
           >
             {confirming ? (
               <span className="flex gap-1.5">

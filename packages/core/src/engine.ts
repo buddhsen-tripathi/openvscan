@@ -24,6 +24,11 @@ export interface EngineRpc {
    * snapshot that failed.
    */
   prepareSandbox(userId: string, retry?: boolean): Promise<SandboxStatus>;
+  /**
+   * Run a queued repository memory extraction (see `requestExtraction` in
+   * `@openvscan/memory`): one workflow instance per attempt.
+   */
+  startMemoryExtraction(extractionId: string, attempt: number): Promise<void>;
 }
 
 /** Where a user's own sandbox account stands, for the settings page. */

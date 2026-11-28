@@ -1,9 +1,10 @@
 import { MEMORY_PR_LIST_LIMIT } from "@openvscan/core";
 import * as schema from "@openvscan/db";
 import { chunk } from "@openvscan/db";
-import { and, asc, count, eq, inArray, lte, ne, sql, sum } from "drizzle-orm";
-import type { MemoryDb } from "./db";
-import { collapseRunFindings, coveragePeriods, fixedByMerge, type RunFinding } from "./logic";
+import { and, asc, count, eq, inArray, lte, ne, notInArray, sql, sum } from "drizzle-orm";
+import { type MemoryDb, runBatch, type Statement } from "./db";
+import { recordPatterns, remediationStatements, staleStatements, sweepStatements } from "./items";
+import { type ChangedFile, collapseRunFindings, coveragePeriods, fixedByMerge, removedPaths, type RunFinding } from "./logic";
 
 /**
  * Writes to repository memory. Every function here is idempotent: workflow
@@ -13,8 +14,6 @@ import { collapseRunFindings, coveragePeriods, fixedByMerge, type RunFinding } f
  */
 
 const mf = schema.memoryFinding;
-
-type Statement = Parameters<MemoryDb["batch"]>[0][number];
 
 export async function isMemoryEnabled(db: MemoryDb, repositoryId: string): Promise<boolean> {
   const row = await db.query.memorySettings.findFirst({
@@ -130,6 +129,8 @@ function findingUpsert(
       firstRunId: run.id,
       lastRunId: run.id,
       prNumbers: pr === null ? [] : [pr],
+      // Sitting on lines a pull request changed: that pull request introduced it.
+      introducedPrNumber: f.inDiff ? pr : null,
     })
     .onConflictDoUpdate({
       target: [mf.repositoryId, mf.fingerprint],
@@ -146,6 +147,7 @@ function findingUpsert(
         lastRunId: sql`CASE WHEN ${newer} THEN excluded.last_run_id ELSE ${mf.lastRunId} END`,
         runCount: sql`${mf.runCount} + 1`,
         prNumbers,
+        introducedPrNumber: sql`coalesce(${mf.introducedPrNumber}, excluded.introduced_pr_number)`,
         status: sql`CASE WHEN ${reopens} THEN 'open' ELSE ${mf.status} END`,
         recurrences: sql`${mf.recurrences} + CASE WHEN ${reopens} THEN 1 ELSE 0 END`,
         updatedAt: new Date(),
@@ -186,7 +188,11 @@ export async function recordReview(db: MemoryDb, runId: string): Promise<RecordR
   if (run.status !== "completed") return { recorded: false, reason: `run is ${run.status}` };
   if (!(await isMemoryEnabled(db, run.repositoryId))) return { recorded: false, reason: "memory is off" };
   const key = `review:${run.id}`;
-  if (await eventExists(db, run.repositoryId, key)) return { recorded: false, reason: "already recorded" };
+  if (await eventExists(db, run.repositoryId, key)) {
+    // A retry after the batch landed: the patterns may not have.
+    await recordPatterns(db, run.repositoryId);
+    return { recorded: false, reason: "already recorded" };
+  }
 
   const rows = await db
     .select({
@@ -231,22 +237,35 @@ export async function recordReview(db: MemoryDb, runId: string): Promise<RecordR
       idempotencyKey: key,
     }),
     ...findings.map((f) => findingUpsert(db, run.repositoryId, { id: run.id, seenAt, prNumber }, f)),
+    ...sweepStatements(db, run.repositoryId, new Date()),
   ];
   // One batch is one transaction: the event and the findings land together.
-  await db.batch(statements as [Statement, ...Statement[]]);
+  await runBatch(db, statements);
+  // Derived from the history just written; idempotent, so safe to redo.
+  await recordPatterns(db, run.repositoryId);
   return { recorded: true, findings: findings.length };
 }
 
 /* ----------------------------- Pull requests ----------------------------- */
 
 /**
- * A pull request was closed. Journal it, and when it merged, mark the
- * findings its reviews established as fixed (see `fixedByMerge`).
+ * A pull request was closed. Journal it, and when it merged:
+ * - mark the findings its reviews established as fixed (see `fixedByMerge`)
+ *   and note each fix as an observation;
+ * - turn stale the verified observations citing files it removed or renamed
+ *   (`loadChangedFiles` reads the final review's `files.json`).
  */
 export async function recordPullRequestClosed(
   db: MemoryDb,
-  input: { pullRequestId: string; merged: boolean; headSha: string; mergeCommitSha: string | null; closedAt: Date },
-): Promise<RecordResult> {
+  input: {
+    pullRequestId: string;
+    merged: boolean;
+    headSha: string;
+    mergeCommitSha: string | null;
+    closedAt: Date;
+    loadChangedFiles?: (runId: string) => Promise<readonly ChangedFile[] | null>;
+  },
+): Promise<RecordResult & { stale?: number }> {
   const pr = await db.query.pullRequest.findFirst({
     where: eq(schema.pullRequest.id, input.pullRequestId),
     columns: { id: true, repositoryId: true, number: true },
@@ -309,18 +328,47 @@ export async function recordPullRequestClosed(
   }
 
   const finalAt = final ? (final.completedAt ?? final.createdAt) : input.closedAt;
+  const commitSha = input.mergeCommitSha ?? input.headSha;
+  // Still open, and not reported again by a later review elsewhere.
+  const resolving: (typeof mf.$inferSelect)[] = [];
+  for (const fps of chunk(fixed, 90)) {
+    resolving.push(
+      ...(await db
+        .select()
+        .from(mf)
+        .where(
+          and(eq(mf.repositoryId, pr.repositoryId), inArray(mf.fingerprint, fps), eq(mf.status, "open"), lte(mf.lastSeenAt, finalAt)),
+        )),
+    );
+  }
+  const merge = { number: pr.number, commitSha, at: input.closedAt };
+  const changed =
+    input.merged && final && final.headSha === input.headSha && input.loadChangedFiles
+      ? await input.loadChangedFiles(final.id).catch(() => null)
+      : null;
+  const stale = await staleStatements(db, pr.repositoryId, removedPaths(changed ?? []), merge);
+
   const statements: Statement[] = [
     eventInsert(db, {
       repositoryId: pr.repositoryId,
       type: input.merged ? "pr_merged" : "pr_closed",
       sourceId: pr.id,
       prNumber: pr.number,
-      commitSha: input.mergeCommitSha ?? input.headSha,
-      data: { headSha: input.headSha, reviews: runs.length, fixed: fixed.length, ...(note ? { note } : {}) },
+      commitSha,
+      data: {
+        headSha: input.headSha,
+        reviews: runs.length,
+        fixed: resolving.length,
+        stale: stale.items,
+        ...(note ? { note } : {}),
+      },
       observedAt: input.closedAt,
       idempotencyKey: key,
     }),
-    ...chunk(fixed, 80).map((fps) =>
+    ...chunk(
+      resolving.map((r) => r.id),
+      90,
+    ).map((ids) =>
       db
         .update(mf)
         .set({
@@ -328,28 +376,22 @@ export async function recordPullRequestClosed(
           resolution: "fixed_in_pr",
           resolvedAt: input.closedAt,
           resolvedPrNumber: pr.number,
-          resolvedCommitSha: input.mergeCommitSha ?? input.headSha,
+          resolvedCommitSha: commitSha,
           updatedAt: new Date(),
         })
-        .where(
-          and(
-            eq(mf.repositoryId, pr.repositoryId),
-            inArray(mf.fingerprint, fps),
-            eq(mf.status, "open"),
-            // Not reported again by a later review elsewhere.
-            lte(mf.lastSeenAt, finalAt),
-          ),
-        ),
+        .where(and(inArray(mf.id, ids), eq(mf.status, "open"), lte(mf.lastSeenAt, finalAt))),
     ),
+    ...(await remediationStatements(db, pr.repositoryId, resolving, merge)),
+    ...stale.statements,
   ];
-  await db.batch(statements as [Statement, ...Statement[]]);
-  return { recorded: true, findings: fixed.length };
+  await runBatch(db, statements);
+  return { recorded: true, findings: resolving.length, stale: stale.items };
 }
 
 /* -------------------------------- Status --------------------------------- */
 
 export async function memoryStatus(db: MemoryDb, repositoryId: string) {
-  const [settings, toggles, findingCounts, reviewCount] = await Promise.all([
+  const [settings, toggles, findingCounts, reviewCount, itemCounts] = await Promise.all([
     db.query.memorySettings.findFirst({ where: eq(schema.memorySettings.repositoryId, repositoryId) }),
     db
       .select({ type: schema.memoryEvent.type, observedAt: schema.memoryEvent.observedAt })
@@ -369,7 +411,13 @@ export async function memoryStatus(db: MemoryDb, repositoryId: string) {
       .select({ n: count() })
       .from(schema.memoryEvent)
       .where(and(eq(schema.memoryEvent.repositoryId, repositoryId), eq(schema.memoryEvent.type, "review_completed"))),
+    db
+      .select({ status: schema.memoryItem.status, n: count() })
+      .from(schema.memoryItem)
+      .where(eq(schema.memoryItem.repositoryId, repositoryId))
+      .groupBy(schema.memoryItem.status),
   ]);
+  const items = Object.fromEntries(itemCounts.map((r) => [r.status, r.n]));
   const byStatus = Object.fromEntries(findingCounts.map((r) => [r.status, r]));
   return {
     enabled: Boolean(settings?.enabled),
@@ -381,21 +429,37 @@ export async function memoryStatus(db: MemoryDb, repositoryId: string) {
       resolved: byStatus.resolved?.n ?? 0,
       recurrences: findingCounts.reduce((a, r) => a + Number(r.recurrences ?? 0), 0),
     },
+    items: {
+      candidate: items.candidate ?? 0,
+      verified: items.verified ?? 0,
+      stale: items.stale ?? 0,
+      archived: (items.archived ?? 0) + (items.rejected ?? 0),
+    },
   };
 }
 
+/** Journal entries a wipe keeps, so coverage and the wipe itself stay explainable. */
+const KEPT_ON_DELETE = ["memory_enabled", "memory_disabled", "memory_cleared"] as const;
+
 /** Delete everything memory holds for a repository; the switch stays as it is. */
-export async function deleteMemory(db: MemoryDb, repositoryId: string): Promise<void> {
+export async function deleteMemory(db: MemoryDb, repositoryId: string, actorId: string | null = null): Promise<void> {
+  const now = new Date();
   await db.batch([
     db.delete(mf).where(eq(mf.repositoryId, repositoryId)),
-    // Keep the on/off journal: coverage stays explainable after a wipe.
+    // Versions and evidence go with their items (cascade).
+    db.delete(schema.memoryItem).where(eq(schema.memoryItem.repositoryId, repositoryId)),
+    db.delete(schema.memoryFeedback).where(eq(schema.memoryFeedback.repositoryId, repositoryId)),
+    db.delete(schema.memoryExtraction).where(eq(schema.memoryExtraction.repositoryId, repositoryId)),
     db
       .delete(schema.memoryEvent)
-      .where(
-        and(
-          eq(schema.memoryEvent.repositoryId, repositoryId),
-          sql`${schema.memoryEvent.type} NOT IN ('memory_enabled', 'memory_disabled')`,
-        ),
-      ),
+      .where(and(eq(schema.memoryEvent.repositoryId, repositoryId), notInArray(schema.memoryEvent.type, [...KEPT_ON_DELETE]))),
+    eventInsert(db, {
+      repositoryId,
+      type: "memory_cleared",
+      sourceId: actorId,
+      actorId,
+      observedAt: now,
+      idempotencyKey: `cleared:${crypto.randomUUID()}`,
+    }),
   ]);
 }

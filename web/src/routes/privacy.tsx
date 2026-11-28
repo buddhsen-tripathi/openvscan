@@ -153,8 +153,11 @@ function PrivacyPage() {
               <li>
                 <b>Repository memory</b>, if you turn it on for a repository: a
                 history of its findings (rule, file path, severity, the pull
-                requests that reported them and whether a merge fixed them). No
-                code.
+                requests that reported them and whether a merge fixed them), and
+                short notes on how its code works with the files and lines they
+                rest on. Notes are written by you, by OpenVScan from its own
+                records, or proposed by your AI agent from a merged pull request
+                you pick; no source code is stored.
               </li>
               <li>
                 <b>Credentials:</b> your AI and Daytona keys, and the GitHub

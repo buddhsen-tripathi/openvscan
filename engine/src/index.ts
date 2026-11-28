@@ -9,6 +9,7 @@ import { prepareUserSandbox } from "./user-sandbox";
 
 export { Outbound } from "./outbound";
 export { ScanSandbox } from "./sandbox";
+export { MemoryWorkflow } from "./memory-workflow";
 export { ReviewWorkflow } from "./workflow";
 
 /**
@@ -56,6 +57,10 @@ export class EngineApi extends WorkerEntrypoint<Env> implements EngineRpc {
         summary: reason,
       }).catch(() => {});
     }
+  }
+
+  async startMemoryExtraction(extractionId: string, attempt: number): Promise<void> {
+    await this.env.MEMORY_WORKFLOW.create({ id: `${extractionId}-${attempt}`, params: { extractionId } });
   }
 
   async prepareSandbox(userId: string, retry = false): Promise<SandboxStatus> {
