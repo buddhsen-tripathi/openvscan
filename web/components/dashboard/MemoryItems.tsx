@@ -104,7 +104,7 @@ export function MemoryObservations({
   return (
     <Panel
       title="Observations"
-      description="Notes the AI reviewer gets when they concern a change: up to 40 per review. Only entries in use are ever given."
+      description={`Notes the AI reviewer gets when they concern a change: up to ${MEMORY_LIMITS.reviewNotes} per review. Only entries in use are ever given.`}
       actions={
         !adding && (
           <Button size="sm" variant="outline" onClick={() => setAdding(true)}>

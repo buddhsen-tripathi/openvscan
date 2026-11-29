@@ -115,9 +115,9 @@ export const MEMORY_LIMITS = {
   verifiedTtlDays: 365,
   /** Fixes recorded as observations per merged pull request (most severe first). */
   remediationsPerMerge: 25,
-  /** Verified observations one review's agent gets, and their total text (~8,000 tokens). */
-  reviewNotes: 60,
-  reviewChars: 32000,
+  /** Verified observations one review's agent gets, and their total text (~10,000 tokens). */
+  reviewNotes: 100,
+  reviewChars: 40000,
   /** Turning memory on replays this many days of stored reviews, up to `importReviews`. */
   importDays: 365,
   importReviews: 5000,

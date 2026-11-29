@@ -262,7 +262,7 @@ OWNER/MEMBER/COLLABORATOR with push, or a bot) get scanners only, with
   - Retrieval (`retrieve.ts`, at `ai:start` via `loadReviewMemory`): only
     when enabled; `selectNotes` (deterministic: finding rule/CWE tag >
     scope path covers a changed file > repo-wide; no remote remediations;
-    ≤60 notes / 32000 chars) over `verified` items, plus per-fingerprint
+    ≤100 notes / 40000 chars) over `verified` items, plus per-fingerprint
     `history` (maintainer verdict, fixed before and back) on the findings
     JSON. PROMPT.md fences notes in `<repository_memory>` as context that
     never decides a finding. Journaled as `review_context` (`context:<runId>`,
