@@ -324,7 +324,7 @@ pnpm run deploy           # engine, then web (`pnpm deploy` alone is a pnpm buil
   `github_account` tokens; rotating it signs everyone out.
 - **Secrets, web only:** `WORKOS_CLIENT_ID`, `WORKOS_API_KEY`, `GITHUB_APP_SLUG`,
   `GITHUB_WEBHOOK_SECRET`, `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`.
-  Optional `FREE_REVIEWS_PER_WEEK` (the hosted service sets 5; the
+  Optional `FREE_REVIEWS_PER_WEEK` (the hosted service sets 10; the
   default, overridden per account by `user.review_limit`).
 - **Web vars** (`web/wrangler.jsonc`): `VITE_APP_URL` (public origin),
   `WORKOS_AUTHKIT_DOMAIN` (MCP only; empty turns `/mcp`
