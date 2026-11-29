@@ -118,7 +118,7 @@ function evidenceKey(e: EvidenceDraft): string {
   return [e.kind, e.relation ?? "supports", e.prNumber ?? "", e.commitSha ?? "", e.fingerprint ?? "", e.path ?? "", e.startLine ?? ""].join("|");
 }
 
-async function evidenceStatements(db: MemoryDb, itemId: string, version: number, evidence: EvidenceDraft[]) {
+export async function evidenceStatements(db: MemoryDb, itemId: string, version: number, evidence: EvidenceDraft[]) {
   const rows = await Promise.all(
     evidence.slice(0, MEMORY_LIMITS.evidence * 2).map(async (e) => ({
       id: `${itemId}:${await sha256Hex(evidenceKey(e), 8)}`,

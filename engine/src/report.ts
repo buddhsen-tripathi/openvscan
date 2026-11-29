@@ -259,15 +259,29 @@ export function buildCheckOutput(
   return { title, summary, text };
 }
 
-/** Line annotations on the Check Run (relevant findings that have a line). */
-export function buildAnnotations(findings: ReportFinding[], ctx: ReportContext): CheckAnnotation[] {
+/**
+ * Annotations on the Check Run, for relevant findings that have a line. A
+ * file-level finding (a Dockerfile without a USER, say) goes on line 1 when
+ * the pull request's diff shows the file still exists at the head commit.
+ */
+export function buildAnnotations(
+  findings: ReportFinding[],
+  ctx: ReportContext,
+  diff?: DiffMap | null,
+): CheckAnnotation[] {
+  const lineOf = (f: ReportFinding): number | null => {
+    if (!f.filePath) return null;
+    if (f.startLine) return f.startLine;
+    const file = diff?.[f.filePath];
+    return file && file.status !== "removed" ? 1 : null;
+  };
   return sortFindings(relevant(findings, ctx.isPr))
-    .filter((f) => f.filePath && f.startLine)
+    .filter((f) => lineOf(f) !== null)
     .slice(0, 200)
     .map((f) => ({
       path: f.filePath as string,
-      start_line: f.startLine as number,
-      end_line: f.endLine && f.endLine >= (f.startLine as number) ? f.endLine : (f.startLine as number),
+      start_line: lineOf(f) as number,
+      end_line: f.startLine && f.endLine && f.endLine >= f.startLine ? f.endLine : (lineOf(f) as number),
       annotation_level: meetsThreshold(f.severity, ctx.failOn)
         ? "failure"
         : severityRank(f.severity) <= severityRank("medium")

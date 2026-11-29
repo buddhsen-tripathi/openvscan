@@ -1,288 +1,146 @@
 # OpenVScan
 
-Open-source security review for GitHub pull requests. On every PR, OpenVScan
-checks out the code in an isolated container, runs open-source scanners
-(Trivy, Opengrep, Gitleaks), then has a coding agent (Claude Code, Codex or Cursor,
-running on **your own** subscription or API key) triage those findings and
-review the diff. Results land on the PR as a check run, inline review comments
-and a summary comment, and in the dashboard.
+**Open-source security review for GitHub pull requests.**
 
-It runs on Cloudflare: Workers, Workflows, Containers, D1 and R2. Sandboxes
-can run on your own [Daytona](https://www.daytona.io) account instead of
-Cloudflare Containers. Self-host it on your own account, or use the hosted
-version.
+OpenVScan runs seven open-source security scanners on every pull request in an isolated sandbox, then has a coding agent review the change: Claude Code, Codex or Cursor, running on your own subscription or API key. The agent triages what the scanners found and looks for what they missed. The results come back to the pull request as a check, inline comments and one summary comment.
 
-## What a review does
+Use the hosted version at [openvscan.com](https://openvscan.com), or run it on your own Cloudflare account.
 
-1. A PR is opened or pushed to. The GitHub App webhook reaches the web Worker,
-   which records a `run` and hands it to the engine.
-2. The engine's **Workflow** opens an "OpenVScan Security Review" check run,
-   fetches the PR diff, and starts a **sandbox container** for the run.
-3. The container clones the PR head and runs the scanners you enabled:
+[Docs](https://openvscan.com/docs) · [Quickstart](https://openvscan.com/docs/quickstart) · [Self-hosting](https://openvscan.com/docs/self-hosting) · [Security model](https://openvscan.com/docs/security-model)
 
-   | Scanner | Finds |
-   |---------|-------|
-   | [Trivy](https://github.com/aquasecurity/trivy) | Vulnerable dependencies, IaC misconfigurations |
-   | [Opengrep](https://github.com/opengrep/opengrep) + [opengrep-rules](https://github.com/opengrep/opengrep-rules) | Code-level issues: injection, XSS, SSRF, path traversal… |
-   | [Gitleaks](https://github.com/gitleaks/gitleaks) | Hard-coded secrets (redacted, never stored) |
+## Why OpenVScan
 
-4. If an agent is configured, it reads the diff and the scanner findings. It
-   marks each finding as confirmed, false positive or needs review, and adds
-   issues the scanners missed.
-5. The engine publishes the results:
-   - The check run concludes pass, fail or neutral, with annotations.
-   - Inline comments are posted on changed lines, with suggested fixes where
-     the agent gave an exact one.
-   - A single summary comment is posted and kept up to date.
+- **Scanners and an AI reviewer in one check.** The scanners report what they can prove. The agent reads the diff and the code around it, then marks each finding as confirmed, a false positive or needing review, and adds the issues the scanners can't see.
+- **Your model, your bill.** Reviews run on the repository owner's own Claude, ChatGPT or Cursor subscription, or an Anthropic or OpenAI API key. OpenVScan adds no model markup, and it works without an agent too: you just get the scanner results.
+- **Only the pull request's own changes decide the check.** A pull request fails only for a finding on lines it changed, at or above the severity you choose. Problems already in the code are reported, but they don't block anyone.
+- **Built to review code it doesn't trust.** The sandbox has no internet access, secrets never enter it, and the agent can't post to GitHub or change the outcome on its own. See [Security](#security).
+- **Open source, self-hostable.** AGPL-3.0. Everything runs on Cloudflare: Workers, Workflows, Containers, D1 and R2.
 
-A run **fails** only for a finding that meets all three conditions:
-- it is at or above the repository's `fail on` severity,
-- it is in the lines the PR changed,
-- the agent did not mark it a false positive.
+## What runs on a pull request
 
-Pre-existing issues elsewhere in the repo are reported but never block a PR.
+| Scanner | Finds |
+|---------|-------|
+| [OpenGrep](https://github.com/opengrep/opengrep) | Injection, XSS, SSRF, path traversal, unsafe deserialization and other code flaws |
+| [OSV-Scanner](https://github.com/google/osv-scanner) | Known-vulnerable and known-malicious dependencies in lockfiles |
+| [Gitleaks](https://github.com/gitleaks/gitleaks) | Hard-coded keys, tokens and private keys, in every commit of the pull request |
+| [Trivy](https://github.com/aquasecurity/trivy) | Misconfigured Dockerfiles, Kubernetes, Helm, Terraform and CloudFormation |
+| [zizmor](https://github.com/zizmorcore/zizmor) | Exploitable GitHub Actions workflows |
+| [poutine](https://github.com/boostsecurityio/poutine) | Exploitable GitLab CI, Azure Pipelines and Tekton pipelines |
+| [Spectral](https://github.com/stoplightio/spectral) | OpenAPI specs that break the OWASP API Security Top 10 |
 
-## Architecture
+A scanner is skipped when the pull request changes none of the files it understands. Scanners ignore anything in the pull request that could switch them off: config files, ignore files and suppression comments. See [Scanners](https://openvscan.com/docs/scanners).
 
-```
-GitHub ──webhook──► web Worker (TanStack Start)          D1: users, repos, PRs, runs, findings
-                     ├─ dashboard, WorkOS sign-in, MCP     R2: raw scanner output, diffs
-                     └─ ENGINE.startRun(runId)  ──RPC──► engine Worker
-                                                          └─ ReviewWorkflow (durable steps)
-                                                              └─ ScanSandbox (Durable Object + Container)
-                                                                   └─ all egress ─► Outbound (policy proxy)
-```
+Then, if an agent is set up:
 
-| Part | Path | Notes |
-|------|------|-------|
-| Web Worker | `web/` | UI, sign-in (WorkOS AuthKit), GitHub webhook and install callback, credential storage, MCP server at `/mcp`. Calls the engine over a service binding. |
-| Engine Worker | `engine/` | `EngineApi` (RPC), `ReviewWorkflow`, `ScanSandbox` container, `Outbound` egress proxy. |
-| Container image | `engine/container/` | Debian + Trivy (DB baked in), Opengrep and its rules, Gitleaks, Claude Code, Codex, Cursor CLI. |
-| Shared | `packages/core`, `packages/db`, `packages/github` | Enums, zod schemas, crypto; Drizzle schema and migrations; GitHub App helpers (check runs, reviews, comments). |
+1. The agent gets the diff, the scanner findings and the checked-out code to read.
+2. It triages each finding and reports new ones, with a suggested fix where it has an exact one.
+3. OpenVScan validates its report and publishes everything:
+   - a check run that passes, fails or is neutral,
+   - inline comments on the changed lines,
+   - a summary comment, kept up to date.
 
-### Sandbox security model
+Writers on the repository can comment `@openvscan review`, `pause`, `resume` or `help` on a pull request.
 
-The agent reads attacker-controlled input: the PR's code, its description and
-its comments. The design assumes a prompt injection will eventually succeed,
-and limits what a compromised agent can do:
+## Features
 
-- The container starts with **no internet access**. Every HTTP(S) request is
-  intercepted by the `Outbound` Worker entrypoint, which allows traffic per
-  phase. Each phase allows only the hosts listed here:
+- **Repository settings:** when reviews run, which branches and paths, which scanners, which agent and model, the severity that fails the check, and instructions for the reviewer. See [Repository settings](https://openvscan.com/docs/repository-settings).
+- **Review skills:** give the agent your own review checklists, or pick built-in ones. See [Review skills](https://openvscan.com/docs/review-skills).
+- **Repository memory (opt-in):** remembers what reviews found and which merges really fixed it, plus conventions your maintainers confirm, and gives the reviewer that context. A snapshot and a rewind export as Markdown. Memory is context, never policy. See [Repository memory](https://openvscan.com/docs/repository-memory).
+- **MCP server:** let your coding agent list reviews, read findings and fixes, start reviews and change settings. See [MCP server](https://openvscan.com/docs/mcp).
+- **Sandboxes on Daytona:** run review sandboxes on [Daytona](https://www.daytona.io) instead of Cloudflare Containers. On the hosted version, your own Daytona key lifts the weekly review limit. See [Daytona](https://openvscan.com/docs/daytona).
 
-  | Phase | Allowed |
-  |-------|---------|
-  | checkout | `git fetch` of the one repository under review |
-  | scan | GET from the Trivy DB mirrors |
-  | agent | `api.anthropic.com`, `api.openai.com`, the Codex backend on `chatgpt.com`, or `*.cursor.sh` only |
-  | otherwise | nothing |
+## Get started
 
-- **Secrets never enter the container.**
-  - The container holds placeholder credentials; `Outbound` adds the real
-    GitHub token or model key to the outgoing request.
-  - The GitHub token used for checkout is read-only and scoped to the single
-    repository.
-  - The agent runs with no GitHub token at all.
-- The agent runs outside the checkout, so the repository's own agent config
-  (`CLAUDE.md`, `AGENTS.md`, `.claude/` hooks, `.mcp.json`) is never loaded.
-  Gitleaks runs with its pinned default config, not the repository's.
-- The agent can only write a JSON report. The engine validates it with zod
-  and posts it; the agent has no route to GitHub.
-- PR text is placed in the prompt inside a delimited block marked as
-  untrusted, and is sanitized again before anything is posted back to GitHub.
+### Hosted
 
-### Agent credentials (bring your own)
+1. Sign up at [openvscan.com](https://openvscan.com) (GitHub sign-up also links your GitHub account).
+2. Install the GitHub App and connect the repositories you want reviewed.
+3. Optional: in **Settings → AI agents**, save a Claude, Codex or Cursor credential, and pick the agent in the repository's settings.
+4. Open a pull request.
 
-In **Settings → AI agents**, each user saves one of these:
+The hosted version is free: each account gets 10 reviews per rolling 7 days, or unlimited reviews with your own Daytona key. See the [Quickstart](https://openvscan.com/docs/quickstart).
 
-| Credential | Agent | How to get it |
-|------------|-------|---------------|
-| Claude subscription token | Claude Code | `claude setup-token` |
-| Anthropic API key | Claude Code | console.anthropic.com |
-| ChatGPT login | Codex | `codex login --device-auth`, paste `auth.json` |
-| Codex access token | Codex | ChatGPT Business/Enterprise admin |
-| OpenAI API key | Codex | platform.openai.com |
-| Cursor API key | Cursor | Cursor Dashboard → API Keys (bills your Cursor plan) |
+### Self-hosted
 
-Credentials are encrypted at rest with AES-256-GCM using `CREDENTIALS_KEY`, and
-the row id is bound in as additional data. Only the engine decrypts them, at
-the moment a review starts. A repository's reviews use its owner's credential.
-
-> **Hosted deployments:** check your model provider's terms before letting
-> users connect *subscription* tokens to a service you operate. API keys are
-> the safe default for a multi-tenant cloud. Self-hosters using their own
-> subscription for their own repositories are the intended case.
-
-## Self-hosting
-
-Requires the Workers Paid plan ($5/mo) for Containers. Docker is needed
-locally to build the container image.
-
-### 1. Provision
+You need a Cloudflare account on the Workers Paid plan (Containers aren't on the free plan), Docker, Node.js 22.12 or later, pnpm, a GitHub App you register, and a [WorkOS](https://workos.com) account for sign-in.
 
 ```bash
 git clone https://github.com/Buddhsen-tripathi/openvscan.git
-cd openvscan && pnpm install
-
-pnpm --filter openvscan-web exec wrangler login
-pnpm --filter openvscan-web exec wrangler d1 create openvscan
-pnpm --filter openvscan-web exec wrangler r2 bucket create openvscan-artifacts
-# Put the D1 database_id in web/wrangler.jsonc and engine/wrangler.jsonc
+cd openvscan
+pnpm install
 ```
 
-### 2. Register a GitHub App
+Then follow [Self-hosting](https://openvscan.com/docs/self-hosting), [Register a GitHub App](https://openvscan.com/docs/github-app) and [Deploy to Cloudflare](https://openvscan.com/docs/deploy). Self-hosted deployments have no review limit unless you set one.
 
-Go to GitHub → Settings → Developer settings → GitHub Apps → New.
+## Security
 
-| Setting | Value |
-|---------|-------|
-| Webhook URL | `https://<web-origin>/api/github/webhook` |
-| Setup URL | `https://<web-origin>/api/github/setup` (enable "Redirect on update") |
-| Webhook secret | random string → `GITHUB_WEBHOOK_SECRET` |
-| Repository permissions | **Checks**: read & write · **Pull requests**: read & write · **Contents**: read · **Issues**: read · **Metadata**: read |
-| Organization permissions | **Members**: read (lets org admins connect an org installation) |
-| Account permissions | **Email addresses**: read (WorkOS reads it on GitHub sign-in) |
-| Events | **Pull request**, **Issue comment**, **Check run**, **Repository** (installation events are sent automatically) |
+The agent reads code, text and comments written by whoever opened the pull request. OpenVScan assumes a prompt injection will eventually succeed, and limits what a compromised agent can do:
 
-Generate a private key (`.pem`) and a client secret. Users link their GitHub
-account through the App's own OAuth client, which is how OpenVScan verifies
-who may connect an installation, so set its callback URL to
-`https://<web-origin>/api/github/link/callback`. If users sign in with GitHub
-through WorkOS, give WorkOS's GitHub connection this App's client ID/secret,
-enable "Return GitHub OAuth tokens", and add the WorkOS GitHub redirect URI as
-a second callback URL; GitHub is then linked at sign-in.
+- **No internet access.** The sandbox starts offline. Every request goes through an egress proxy that allows one thing per phase: cloning the one repository under review, the OSV vulnerability database, then only the model provider's API.
+- **No secrets in the sandbox.** It holds placeholder credentials. The proxy swaps in the real model key on the way out, and the clone uses a read-only token for that one repository. The agent never has a GitHub token.
+- **The repository's own agent config is never loaded.** The agent runs outside the checkout, so a pull request's `CLAUDE.md`, `AGENTS.md`, hooks or `.mcp.json` have no effect.
+- **The agent can only write a report.** OpenVScan validates it and does the posting. Triage verdicts count only for findings the agent was actually given, and everything posted to GitHub is sanitized.
+- **The AI can't wave through what matters.** It can't dismiss a Gitleaks match on a real key format or a known-malicious package. It can't lower a finding's severity across your threshold. A blocking finding it dismisses makes the check neutral, never green.
+- **Pull requests from outsiders get scanners only.** The AI uses the repository owner's credential, so it starts on its own only for authors with write access. A writer can comment `@openvscan review` to run it.
+- **Credentials are encrypted at rest** with AES-256-GCM, and only decrypted when a review starts.
 
-### 3. Set up WorkOS AuthKit
+The full write-up is in [Security model](https://openvscan.com/docs/security-model). To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
-Sign-in uses OpenVScan's own pages on top of WorkOS user management (WorkOS
-keeps the passwords and sends the verification and reset emails; OpenVScan
-sends no email). In the WorkOS dashboard:
+## How it's built
 
-- add `https://<web-origin>/api/auth/callback` as a redirect URI and
-  `https://<web-origin>/` as the default Sign-out URI, and
-  `https://<web-origin>/signin` as the Initiate login URI,
-- enable Email + Password with email verification, and set the Password reset
-  URL to `https://<web-origin>/reset-password`,
-- for the MCP server: enable CIMD and/or DCR for MCP clients (adding
-  `https://<web-origin>/mcp` as a resource indicator is optional).
-
-Set the client ID as the `WORKOS_CLIENT_ID` secret and, for MCP, the AuthKit
-domain in the `WORKOS_AUTHKIT_DOMAIN` var in `web/wrangler.jsonc`.
-
-### 4. Secrets
-
-Generate one encryption key and give the **same value** to both Workers:
-
-```bash
-openssl rand -base64 32
+```
+GitHub ──webhook──▶ web Worker (TanStack Start)        D1: users, repositories, runs, findings, memory
+                     ├─ dashboard, sign-in, MCP         R2: diffs and raw scanner output
+                     └─ starts a run ──RPC──▶ engine Worker
+                                               └─ ReviewWorkflow (durable, retried steps)
+                                                   └─ sandbox: Container or Daytona
+                                                       └─ all traffic ──▶ egress proxy
 ```
 
-| Worker | Secrets |
-|--------|---------|
-| web (`openvscan-web`) | `WORKOS_CLIENT_ID`, `WORKOS_API_KEY`, `CREDENTIALS_KEY`, `GITHUB_APP_ID`, `GITHUB_APP_SLUG`, `GITHUB_APP_PRIVATE_KEY`, `GITHUB_WEBHOOK_SECRET`, `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` (and set the `VITE_APP_URL` and `WORKOS_AUTHKIT_DOMAIN` vars in `web/wrangler.jsonc`) |
-| engine (`openvscan-engine`) | `CREDENTIALS_KEY`, `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY` (and set the `APP_URL` var in `engine/wrangler.jsonc`) |
+| Path | What it is |
+|------|------------|
+| `web/` | Web Worker: dashboard, sign-in pages over WorkOS, GitHub webhook and App install, MCP server, docs site |
+| `engine/` | Engine Worker: review workflow, sandbox, egress proxy, scanner parsers, agent runner |
+| `engine/container/` | Sandbox image: the scanners and the agent CLIs, binaries pinned by SHA-256 |
+| `packages/core` | Shared types, review policy, severity rules, crypto |
+| `packages/db` | Drizzle schema and D1 migrations |
+| `packages/github` | GitHub App helpers: checks, reviews, comments |
+| `packages/memory` | Repository memory |
 
-```bash
-pnpm --filter openvscan-engine exec wrangler secret put CREDENTIALS_KEY
-pnpm --filter openvscan-web exec wrangler secret put CREDENTIALS_KEY
-# …and the rest from the table
-```
-
-`CREDENTIALS_KEY` also seals the session cookie and linked GitHub tokens, so
-rotating it signs everyone out.
-
-### 5. Deploy
-
-```bash
-pnpm db:migrate   # apply D1 migrations (remote)
-pnpm run deploy   # engine first (builds + pushes the image), then web
-```
-
-The web Worker's `ENGINE` service binding requires the engine to exist, so
-deploy the engine first.
-
-> **Upgrading from Better Auth:** migration `0006_workos_auth` deletes every
-> user (and, by cascade, their installations, repositories, reviews and
-> credentials) and drops the old auth tables. Everyone signs up again through
-> WorkOS. See [Upgrading](https://openvscan.com/docs/upgrading).
-
-> **Upgrading from the old scanner (pre-PR-review versions):** migration
-> `0002_pr_review_pipeline` drops the old `project`, `scan`, `finding` and
-> `scan_log` tables (connected repositories are kept). Export anything you
-> need first. The old `openvscan-scanner` Worker and `openvscan-scans` queue
-> are no longer used and can be deleted.
+[AGENTS.MD](AGENTS.MD) is the detailed architecture guide.
 
 ## Development
 
 ```bash
-cp web/.dev.vars.example web/.dev.vars          # same CREDENTIALS_KEY in both; WorkOS staging keys
+pnpm install
+cp web/.dev.vars.example web/.dev.vars          # the same CREDENTIALS_KEY in both
 cp engine/.dev.vars.example engine/.dev.vars
 pnpm db:migrate:local
-pnpm dev:engine      # http://localhost:8787 (needs Docker)
-pnpm dev:web         # http://localhost:3000, binds to the local engine
-```
-
-Both Workers share the local D1/R2 state in `web/.wrangler/state`. Sign-in
-needs `WORKOS_CLIENT_ID` and `WORKOS_API_KEY` from a WorkOS staging environment
-in `web/.dev.vars`, with `http://localhost:3000/api/auth/callback` registered
-as a redirect URI there.
-
-To receive real webhooks locally, expose port 3000 with a tunnel such as
-`cloudflared tunnel --url http://localhost:3000` and point the App's webhook
-URL at it.
-
-The engine has dev-only routes for exercising the sandbox without GitHub.
-They are enabled with `--var DEV_ROUTES:true`:
-
-```bash
-# clone a public repo through the egress proxy and run every scanner
-curl -X POST localhost:8787/__dev/scan  -d '{"repo":"OWASP/NodeGoat"}'
-# start an agent with a credential and report how it exited
-curl -X POST localhost:8787/__dev/agent -d '{"kind":"anthropic_api_key","secret":"sk-ant-…"}'
+pnpm dev:engine                                  # localhost:8787, needs Docker
+pnpm dev:web                                     # localhost:3000
 ```
 
 | Command | |
 |---------|--|
-| `pnpm typecheck` | all packages |
-| `pnpm test` | engine unit tests (scanner parsers, diff mapping, report, crypto) |
-| `pnpm lint` | Biome (web) |
-| `pnpm db:generate` | Drizzle migration from schema changes |
+| `pnpm typecheck` | Type-check every package |
+| `pnpm test` | Engine tests: scanner parsers, diff mapping, reports, memory |
+| `pnpm lint` | Biome |
+| `pnpm db:generate` | Generate a migration from schema changes |
 
-## Use it from your coding agent
-
-OpenVScan is also an MCP server (Streamable HTTP, OAuth through AuthKit). Your
-agent can list reviews, read findings and fixes, start or re-run reviews and
-change repository settings, as you:
+To try the sandbox without GitHub, start the engine with `--var DEV_ROUTES:true` and run every scanner on a public repository:
 
 ```bash
-claude mcp add --transport http openvscan https://openvscan.com/mcp
-codex mcp add openvscan --url https://openvscan.com/mcp && codex mcp login openvscan
+curl -X POST localhost:8787/__dev/scan -d '{"repo":"OWASP/NodeGoat"}'
 ```
 
-Self-hosted deployments use `https://<web-origin>/mcp`. See
-[MCP server](https://openvscan.com/docs/mcp).
-
-## Licensing notes
-
-OpenVScan is AGPL-3.0-only. The container bundles third-party tools under
-their own licenses: Trivy (Apache-2.0), Gitleaks (MIT), Opengrep
-(LGPL-2.1), and Claude Code, Codex and the Cursor CLI (under their vendors' terms).
-
-The bundled rules have their own terms:
-- **opengrep-rules** is LGPL-2.1 with the Commons Clause. Review that before
-  selling a hosted service built on it.
-- **Semgrep's registry rules** do not permit this kind of use, so they are
-  not included.
+See [Local development](https://openvscan.com/docs/local-development) for sign-in and webhooks.
 
 ## Contributing
 
-Contributions are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md) and
-[AGENTS.MD](AGENTS.MD) for architecture notes.
+Issues and pull requests are welcome. Read [CONTRIBUTING.MD](CONTRIBUTING.MD) first, and follow the [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## License
 
-GNU Affero General Public License v3.0 only. See [LICENSE](LICENSE).
+OpenVScan is licensed under the [GNU Affero General Public License v3.0 only](LICENSE). If you run a modified version as a service, you must offer its source to its users.
 
----
-
-**Made by [Buddhsen Tripathi](https://github.com/Buddhsen-tripathi)** · [Open an issue](https://github.com/Buddhsen-tripathi/openvscan/issues)
+The sandbox image bundles third-party tools under their own licenses, and the agent CLIs under their vendors' terms. The OpenGrep rule packs are opengrep-rules (LGPL-2.1 with the Commons Clause), GitLab's sast-rules (MIT, `rules/lgpl` LGPL-3.0), Trail of Bits (AGPL-3.0) and 0xdea (MIT). Semgrep's registry rules aren't included, because their license forbids this use. Check the opengrep-rules terms before selling a hosted service built on them.

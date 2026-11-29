@@ -257,11 +257,15 @@ OWNER/MEMBER/COLLABORATOR with push, or a bot) get scanners only, with
     `ENGINE.runMemoryQueue(repo)` starts it and each finished extraction
     starts the next. `MemoryWorkflow`
     (engine, `MEMORY_WORKFLOW`, instance `<id>-<attempt>`) gives the repo's
-    agent only `pr.diff` of the final review of the merged head (no
-    checkout, egress = agent), reads `memory.json` (`MemoryProposalSchema`),
-    keeps what `validateProposals` passes (evidence in changed files; no
-    links, directives or credentials; ≤10) as candidates. Raw output is not
-    kept.
+    agent `pr.diff` of the final review of the merged head, a checkout of
+    the default branch's current head (`checkout`, egress = checkout, then
+    agent) and `existing-notes.json` (`existingNotes`: candidate, verified
+    and stale conventions/architecture, ≤200, as `n1`…), reads
+    `memory.json` (`MemoryProposalSchema`), keeps what `validateProposals`
+    passes (evidence in changed files; no links, directives or credentials;
+    ≤10) as candidates. `outdated` handles (≤20, `outdatedTargets`) get a
+    `contradicts` evidence row; a verified one turns stale. Raw output is
+    not kept.
   - Retrieval (`retrieve.ts`, at `ai:start` via `loadReviewMemory`): only
     when enabled; `selectNotes` (deterministic: finding rule/CWE tag >
     scope path covers a changed file > repo-wide; no remote remediations;
