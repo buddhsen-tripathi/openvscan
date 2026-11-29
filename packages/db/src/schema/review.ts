@@ -42,6 +42,9 @@ export const pullRequest = sqliteTable(
     summaryCommentId: text("summary_comment_id"),
     /** Automatic reviews paused by a `pause` comment command. */
     paused: integer("paused", { mode: "boolean" }).default(false).notNull(),
+    /** When it was closed or merged, and the commit a merge created. */
+    closedAt: integer("closed_at", { mode: "timestamp" }),
+    mergeCommitSha: text("merge_commit_sha"),
     createdAt: integer("created_at", { mode: "timestamp" })
       .$defaultFn(() => new Date())
       .notNull(),

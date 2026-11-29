@@ -1,7 +1,9 @@
-import { useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { useEffect, useRef, useState } from "react";
 import { Spinner, Trash } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import {
+  queryKeys,
   useClearMemoryMutation,
   useMemoryQuery,
   useSetMemoryMutation,
@@ -44,6 +46,18 @@ export function RepositoryMemory({
   const toggle = useSetMemoryMutation(repositoryId);
   const clear = useClearMemoryMutation(repositoryId);
   const [confirming, setConfirming] = useState(false);
+  const queryClient = useQueryClient();
+  const importing = data?.importing ?? false;
+  const wasImporting = useRef(false);
+  // The import finished: observations and findings changed underneath.
+  useEffect(() => {
+    if (wasImporting.current && !importing) {
+      queryClient.invalidateQueries({
+        queryKey: queryKeys.memory(repositoryId),
+      });
+    }
+    wasImporting.current = importing;
+  }, [importing, queryClient, repositoryId]);
 
   if (isLoading || !data) return <Loading className="py-10" />;
   const hasData =
@@ -82,9 +96,13 @@ export function RepositoryMemory({
         <div className="border-t border-border px-5 py-3 text-[13px] text-muted-foreground">
           <span className="text-foreground">Coverage:</span>{" "}
           {coverageText(data.coverage)}.{" "}
-          {data.enabled
-            ? "Reviews from before memory was on aren't included."
-            : "While it's off, nothing is recorded."}
+          {data.importing
+            ? "Importing reviews from the past year… "
+            : data.imported
+              ? `${data.imported.reviews} earlier review${data.imported.reviews === 1 ? "" : "s"} and ${data.imported.merges} merge${data.imported.merges === 1 ? "" : "s"} since ${day(data.imported.from)} were imported${data.imported.truncated ? " (the most recent ones)" : ""}. `
+              : ""}
+          {!data.enabled &&
+            "While it's off, nothing is recorded. Turning it on imports the past year of reviews."}
         </div>
       </Panel>
 
@@ -120,7 +138,12 @@ export function RepositoryMemory({
         <>
           <MemoryObservations repositoryId={repositoryId} fullName={fullName} />
           {data.enabled && (
-            <MemoryLearn repositoryId={repositoryId} fullName={fullName} />
+            <MemoryLearn
+              repositoryId={repositoryId}
+              fullName={fullName}
+              autoLearn={data.autoLearn}
+              revision={data.revision}
+            />
           )}
           <MemoryFindings repositoryId={repositoryId} />
         </>

@@ -55,9 +55,14 @@ Editing an observation saves a new version; earlier versions are kept. If two pe
 
 Only observations **in use** will ever reach a reviewer.
 
-## Learning from a merged pull request
+## Learning from merged pull requests
 
-On a merged pull request whose merged commit OpenVScan reviewed, **Learn** asks the repository's AI agent, with your credential, to read that pull request's diff and propose up to 10 conventions or architecture notes. It's never automatic, and each pull request is read once (a failed attempt can be retried).
+On a merged pull request whose merged commit OpenVScan reviewed, **Learn** asks the repository's AI agent, with your credential, to read that pull request's diff and propose up to 10 conventions or architecture notes. Each pull request is read once (a failed attempt can be retried). Two ways to do it for many pull requests:
+
+- **Learn from the last N** queues the most recent merged pull requests (up to 50) not read yet.
+- **Learn from every merged pull request**, off by default, queues each pull request as it merges.
+
+Pull requests are read one at a time per repository, each in its own sandbox. Every read uses your agent credential, so it counts against your API usage or subscription limits like a review does.
 
 The agent gets only the diff and the pull request's title and file list: no checkout, no findings, and network access to its model API only, as in a review. Its output is checked before anything is kept. A proposal is dropped when it:
 
@@ -72,7 +77,7 @@ Proposals that pass wait under **To review** and reach no reviewer until you con
 
 When a repository with memory on gets an AI review, the agent is given:
 
-- **Up to 40 observations in use** (about 5,000 tokens), picked without AI: first those about a rule or CWE among the review's scanner findings, then those whose paths cover a changed file, then repository-wide conventions and architecture notes. A fix from elsewhere in the codebase is left out. Observations to review, needing a look or archived are never given.
+- **Up to 60 observations in use** (about 8,000 tokens), picked without AI: first those about a rule or CWE among the review's scanner findings, then those whose paths cover a changed file, then repository-wide conventions and architecture notes. A fix from elsewhere in the codebase is left out. Observations to review, needing a look or archived are never given.
 - **The history of the findings it triages**, where there is one: your verdict on the same finding, and whether it was fixed before and came back.
 
 The prompt fences the notes and tells the agent they are context: never a reason to skip, dismiss or downgrade a finding, and the code wins when they disagree. Memory doesn't change the scanners, severities or the gate (see [Results on GitHub](/docs/results-on-github)).
@@ -81,7 +86,9 @@ Each review's log says how many notes it got. Which observations (and which vers
 
 ## Coverage
 
-The **Memory** tab shows when memory was on. Reviews from before you turned it on, or while it was off, aren't included, and history is never imported.
+Turning memory on imports the repository's reviews from the past year that OpenVScan already stored (up to 5,000, the most recent first), together with the merges between them. They're replayed in order through the same rules as live recording, so fixes, findings that came back and recurring patterns show up straight away. The import uses no AI and nothing beyond OpenVScan's own records; it runs in the background and the **Memory** tab says when it's done.
+
+The tab also shows the periods memory was on. Turning it off stops recording; turning it on again imports what was missed, up to a year back. Reviews older than a year, or deleted, aren't imported.
 
 ## Deleting
 

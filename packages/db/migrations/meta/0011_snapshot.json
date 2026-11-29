@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "308ed54c-7a4c-46b2-a3e0-40fb7cb717f9",
+  "id": "1df8d1d5-f4e2-43ff-a748-7dca72906572",
   "prevId": "7557046e-ec49-4c1a-aed5-0794a5be33a3",
   "tables": {
     "github_account": {
@@ -980,6 +980,20 @@
           "notNull": true,
           "autoincrement": false,
           "default": false
+        },
+        "closed_at": {
+          "name": "closed_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "merge_commit_sha": {
+          "name": "merge_commit_sha",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
         },
         "created_at": {
           "name": "created_at",
@@ -2425,6 +2439,14 @@
           "notNull": true,
           "autoincrement": false,
           "default": 0
+        },
+        "auto_learn": {
+          "name": "auto_learn",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": false
         },
         "created_at": {
           "name": "created_at",

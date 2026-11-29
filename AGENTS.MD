@@ -239,7 +239,20 @@ OWNER/MEMBER/COLLABORATOR with push, or a bot) get scanners only, with
     `verified` items may ever reach a reviewer.
   - `memory_feedback`: audit trail of item/finding actions; kept on item
     delete with the reason dropped.
-  - `memory_extraction`: one per merged PR, on request only. `MemoryWorkflow`
+  - Import: turning memory on calls `ENGINE.importMemory(repo, revision)`;
+    `MemoryWorkflow` (`kind: "import"`, instance `import-<repo>-<rev>`)
+    replays stored completed runs and PR closes of the last 365 days (≤5000
+    runs) in time order (`importPlan` → `importSteps` in chunks of 20 →
+    `finishImport`: patterns + `memory_imported` event). AI-free and
+    idempotent. `pull_request.closed_at` / `merge_commit_sha` (webhook)
+    order the merges; older PRs fall back to `updated_at`.
+  - `memory_extraction`: one per merged PR, on request ("Learn", "Learn
+    from the last N" ≤50) or automatically on merge when
+    `memory_settings.auto_learn` (`queueOnMerge`). A per-repo queue:
+    `claimNextExtraction` atomically moves the oldest `queued` to
+    `running` only when none runs (stuck >30 min → failed);
+    `ENGINE.runMemoryQueue(repo)` starts it and each finished extraction
+    starts the next. `MemoryWorkflow`
     (engine, `MEMORY_WORKFLOW`, instance `<id>-<attempt>`) gives the repo's
     agent only `pr.diff` of the final review of the merged head (no
     checkout, egress = agent), reads `memory.json` (`MemoryProposalSchema`),
@@ -249,7 +262,7 @@ OWNER/MEMBER/COLLABORATOR with push, or a bot) get scanners only, with
   - Retrieval (`retrieve.ts`, at `ai:start` via `loadReviewMemory`): only
     when enabled; `selectNotes` (deterministic: finding rule/CWE tag >
     scope path covers a changed file > repo-wide; no remote remediations;
-    ≤40 notes / 20000 chars) over `verified` items, plus per-fingerprint
+    ≤60 notes / 32000 chars) over `verified` items, plus per-fingerprint
     `history` (maintainer verdict, fixed before and back) on the findings
     JSON. PROMPT.md fences notes in `<repository_memory>` as context that
     never decides a finding. Journaled as `review_context` (`context:<runId>`,
@@ -340,7 +353,7 @@ OWNER/MEMBER/COLLABORATOR with push, or a bot) get scanners only, with
 | `web/src/routes/api/github/webhook.ts` | `pull_request` (per-repo `review_trigger`), `issue_comment` (`@<app> review/pause/resume/help`, write access only), `check_run` (re-run), installation events |
 | `web/src/routes/api/github/setup.ts` | install callback (`syncInstallation`: personal owner or org admin only; first owner keeps it) |
 | `engine/src/workflow.ts` | the pipeline |
-| `engine/src/memory-workflow.ts` | memory extraction (`MemoryWorkflow`), prompt in `memory-agent.ts` |
+| `engine/src/memory-workflow.ts` | `MemoryWorkflow`: extraction (prompt in `memory-agent.ts`) and import of past reviews; `startNextExtraction` |
 | `engine/src/credential.ts` | `prepareAgentAccess`: the owner's agent credential → egress policy + sandbox placeholders (review and extraction) |
 | `web/lib/memory-server.ts` | Memory tab: status, observations, finding verdicts, learn from a merged PR |
 | `engine/src/scanners/` | one file per scanner (`ScannerSpec`: argv, ok exit codes, egress, parser); `index.ts` registry, `skipReason`, cap 500/scanner |

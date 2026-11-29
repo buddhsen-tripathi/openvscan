@@ -42,6 +42,8 @@ export const memorySettings = sqliteTable("memory_settings", {
   enabled: integer("enabled", { mode: "boolean" }).default(false).notNull(),
   /** Bumped on every change, for compare-and-set updates. */
   revision: integer("revision").default(0).notNull(),
+  /** Ask the repository's agent to learn from every merged pull request (owner's credential). */
+  autoLearn: integer("auto_learn", { mode: "boolean" }).default(false).notNull(),
   createdAt,
   updatedAt,
 });

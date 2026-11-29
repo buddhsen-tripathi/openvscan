@@ -4,6 +4,7 @@ import {
   MEMORY_FINDING_ACTIONS,
   MEMORY_ITEM_ACTIONS,
   MEMORY_ITEM_STATUSES,
+  MEMORY_LIMITS,
   type MemoryFindingAction,
   type MemoryItemAction,
   type MemoryItemStatus,
@@ -14,6 +15,7 @@ import {
   addObservation,
   deleteMemory,
   extractablePullRequests,
+  isMemoryEnabled,
   listMemoryFindings,
   listMemoryItems,
   MemoryConflictError,
@@ -21,9 +23,10 @@ import {
   MemoryInputError,
   MemoryItemConflictError,
   MemoryNotFoundError,
-  markExtraction,
   memoryStatus,
+  queueLearnBacklog,
   requestExtraction,
+  setAutoLearn,
   setMemoryEnabled,
 } from "@openvscan/memory";
 import { createServerFn } from "@tanstack/react-start";
@@ -108,7 +111,7 @@ export const setMemory = createServerFn({ method: "POST" })
   )
   .handler(async ({ data }) => {
     const repo = await ownedRepository(data.repositoryId);
-    return plain(() =>
+    const result = await plain(() =>
       setMemoryEnabled(getDb(), {
         repositoryId: repo.id,
         enabled: data.enabled,
@@ -116,6 +119,15 @@ export const setMemory = createServerFn({ method: "POST" })
         expectedRevision: data.revision,
       }),
     );
+    // Turned on: replay the stored reviews in the background.
+    if (result.enabled && result.revision !== data.revision) {
+      await getEngine()
+        .importMemory(repo.id, result.revision)
+        .catch((err) =>
+          console.error("memory: starting the import failed", err),
+        );
+    }
+    return result;
   });
 
 export const clearMemory = createServerFn({ method: "POST" })
@@ -288,6 +300,39 @@ export const getMemorySources = createServerFn({ method: "GET" })
     };
   });
 
+/** The repository's agent, when it can run: chosen in its settings, with a credential saved. */
+async function usableAgent(repo: Awaited<ReturnType<typeof ownedRepository>>) {
+  if (!repo.agent) {
+    throw new Error(
+      "Choose an AI agent for this repository in its settings first.",
+    );
+  }
+  const agent: AgentProvider = repo.agent;
+  const credential = await getDb().query.agentCredential.findFirst({
+    where: and(
+      eq(schema.agentCredential.userId, repo.userId),
+      eq(schema.agentCredential.provider, agent),
+    ),
+    columns: { id: true },
+  });
+  if (!credential) {
+    throw new Error(
+      `Add a ${AGENT_INFO[agent].label} credential in Settings → AI agents first.`,
+    );
+  }
+  return agent;
+}
+
+/** Start the queue; a failure leaves the work queued for the next start. */
+async function runQueue(repositoryId: string) {
+  try {
+    await getEngine().runMemoryQueue(repositoryId);
+  } catch (err) {
+    console.error("memory: starting the extraction queue failed", err);
+    throw new Error("Queued, but the agent couldn't be started. Try again.");
+  }
+}
+
 export const learnFromPullRequest = createServerFn({ method: "POST" })
   .validator((d: { repositoryId: string; pullRequestId: string }) => {
     if (typeof d?.pullRequestId !== "string" || !d.pullRequestId) {
@@ -300,27 +345,9 @@ export const learnFromPullRequest = createServerFn({ method: "POST" })
   })
   .handler(async ({ data }) => {
     const repo = await ownedRepository(data.repositoryId);
-    if (!repo.agent) {
-      throw new Error(
-        "Choose an AI agent for this repository in its settings first.",
-      );
-    }
-    const agent: AgentProvider = repo.agent;
-    const db = getDb();
-    const credential = await db.query.agentCredential.findFirst({
-      where: and(
-        eq(schema.agentCredential.userId, repo.userId),
-        eq(schema.agentCredential.provider, agent),
-      ),
-      columns: { id: true },
-    });
-    if (!credential) {
-      throw new Error(
-        `Add a ${AGENT_INFO[agent].label} credential in Settings → AI agents first.`,
-      );
-    }
-    const { id, attempt } = await plain(() =>
-      requestExtraction(db, {
+    const agent = await usableAgent(repo);
+    const { id } = await plain(() =>
+      requestExtraction(getDb(), {
         repositoryId: repo.id,
         pullRequestId: data.pullRequestId,
         actorId: repo.userId,
@@ -328,15 +355,56 @@ export const learnFromPullRequest = createServerFn({ method: "POST" })
         agentModel: repo.agentModel,
       }),
     );
-    try {
-      await getEngine().startMemoryExtraction(id, attempt);
-    } catch (err) {
-      await markExtraction(db, id, {
-        status: "failed",
-        error: "Couldn't start the agent. Try again.",
-        completedAt: new Date(),
-      });
-      throw err;
-    }
+    await runQueue(repo.id);
     return { id };
+  });
+
+/** Queue the most recent merged pull requests not learned from yet. */
+export const learnBacklog = createServerFn({ method: "POST" })
+  .validator((d: { repositoryId: string; limit: number }) => {
+    if (!Number.isInteger(d?.limit) || d.limit < 1) {
+      throw new Error("Invalid request");
+    }
+    return {
+      repositoryId: repoId(d.repositoryId),
+      limit: Math.min(d.limit, MEMORY_LIMITS.learnBatch),
+    };
+  })
+  .handler(async ({ data }) => {
+    const repo = await ownedRepository(data.repositoryId);
+    const agent = await usableAgent(repo);
+    const db = getDb();
+    if (!(await isMemoryEnabled(db, repo.id))) {
+      throw new Error("Turn repository memory on first.");
+    }
+    const queued = await queueLearnBacklog(db, {
+      repositoryId: repo.id,
+      actorId: repo.userId,
+      agent,
+      agentModel: repo.agentModel,
+      limit: data.limit,
+    });
+    if (queued) await runQueue(repo.id);
+    return { queued };
+  });
+
+export const setMemoryAutoLearn = createServerFn({ method: "POST" })
+  .validator(
+    (d: { repositoryId: string; autoLearn: boolean; revision: number }) => {
+      if (typeof d?.autoLearn !== "boolean" || !Number.isInteger(d.revision)) {
+        throw new Error("Invalid request");
+      }
+      return { ...d, repositoryId: repoId(d.repositoryId) };
+    },
+  )
+  .handler(async ({ data }) => {
+    const repo = await ownedRepository(data.repositoryId);
+    if (data.autoLearn) await usableAgent(repo);
+    return plain(() =>
+      setAutoLearn(getDb(), {
+        repositoryId: repo.id,
+        autoLearn: data.autoLearn,
+        expectedRevision: data.revision,
+      }),
+    );
   });

@@ -130,6 +130,7 @@ CREATE TABLE `memory_settings` (
 	`repository_id` text PRIMARY KEY NOT NULL,
 	`enabled` integer DEFAULT false NOT NULL,
 	`revision` integer DEFAULT 0 NOT NULL,
+	`auto_learn` integer DEFAULT false NOT NULL,
 	`created_at` integer NOT NULL,
 	`updated_at` integer NOT NULL,
 	FOREIGN KEY (`repository_id`) REFERENCES `repository`(`id`) ON UPDATE no action ON DELETE cascade
@@ -147,3 +148,6 @@ CREATE TABLE `memory_version` (
 	PRIMARY KEY(`item_id`, `version`),
 	FOREIGN KEY (`item_id`) REFERENCES `memory_item`(`id`) ON UPDATE no action ON DELETE cascade
 );
+--> statement-breakpoint
+ALTER TABLE `pull_request` ADD `closed_at` integer;--> statement-breakpoint
+ALTER TABLE `pull_request` ADD `merge_commit_sha` text;

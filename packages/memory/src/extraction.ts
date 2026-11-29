@@ -1,6 +1,6 @@
-import type { AgentProvider } from "@openvscan/core";
+import { type AgentProvider, MEMORY_LIMITS } from "@openvscan/core";
 import * as schema from "@openvscan/db";
-import { and, desc, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray, lt, sql } from "drizzle-orm";
 import { type MemoryDb, runBatch, type Statement } from "./db";
 import { itemStatements } from "./items";
 import { statementKey, type ValidCandidate } from "./logic";
@@ -222,4 +222,101 @@ export async function saveExtraction(
       .where(eq(mx.id, input.id)),
   );
   await runBatch(db, statements);
+}
+
+/* --------------------------------- Queue --------------------------------- */
+
+/** A running extraction older than this died without saying so: count it failed. */
+const STUCK_AFTER_MS = 30 * 60 * 1000;
+
+/**
+ * Start the next queued extraction of a repository, if none is running:
+ * one agent sandbox per repository at a time. Claimed in one statement, so
+ * two callers can't both start one. Returns what to run, or null.
+ */
+export async function claimNextExtraction(
+  db: MemoryDb,
+  repositoryId: string,
+  now = new Date(),
+): Promise<{ id: string; attempt: number } | null> {
+  await db
+    .update(mx)
+    .set({ status: "failed", error: "The agent stopped without reporting back. Try again.", completedAt: now })
+    .where(
+      and(eq(mx.repositoryId, repositoryId), eq(mx.status, "running"), lt(mx.startedAt, new Date(now.getTime() - STUCK_AFTER_MS))),
+    );
+  const claimed = await db
+    .update(mx)
+    .set({ status: "running", startedAt: now })
+    .where(
+      and(
+        eq(
+          mx.id,
+          sql`(SELECT id FROM memory_extraction WHERE repository_id = ${repositoryId} AND status = 'queued' ORDER BY created_at, id LIMIT 1)`,
+        ),
+        sql`NOT EXISTS (SELECT 1 FROM memory_extraction WHERE repository_id = ${repositoryId} AND status = 'running')`,
+      ),
+    )
+    .returning({ id: mx.id, attempt: mx.attempt });
+  return claimed[0] ?? null;
+}
+
+/**
+ * Queue extractions for the most recent merged pull requests not learned
+ * from yet (and failed ones again), up to `limit`. Only pull requests whose
+ * merged commit was reviewed qualify.
+ */
+export async function queueLearnBacklog(
+  db: MemoryDb,
+  input: { repositoryId: string; actorId: string; agent: AgentProvider; agentModel: string | null; limit: number },
+): Promise<number> {
+  const list = await extractablePullRequests(db, input.repositoryId, MEMORY_LIMITS.learnBatch * 2);
+  let queued = 0;
+  for (const pr of list) {
+    if (queued >= input.limit) break;
+    if (!pr.reviewed) continue;
+    if (pr.extraction && pr.extraction.status !== "failed") continue;
+    try {
+      await requestExtraction(db, { ...input, pullRequestId: pr.id });
+      queued++;
+    } catch (err) {
+      if (!(err instanceof MemoryExtractionError)) throw err;
+    }
+  }
+  return queued;
+}
+
+/**
+ * A merged pull request, with automatic learning on: queue it when the
+ * repository's agent can run. Quietly does nothing otherwise.
+ */
+export async function queueOnMerge(db: MemoryDb, pullRequestId: string): Promise<{ repositoryId: string } | null> {
+  const pr = await db.query.pullRequest.findFirst({
+    where: eq(schema.pullRequest.id, pullRequestId),
+    columns: { repositoryId: true },
+    with: { repository: { columns: { userId: true, agent: true, agentModel: true } } },
+  });
+  if (!pr?.repository.agent) return null;
+  const settings = await db.query.memorySettings.findFirst({
+    where: eq(schema.memorySettings.repositoryId, pr.repositoryId),
+  });
+  if (!settings?.enabled || !settings.autoLearn) return null;
+  const cred = await db.query.agentCredential.findFirst({
+    where: and(eq(schema.agentCredential.userId, pr.repository.userId), eq(schema.agentCredential.provider, pr.repository.agent)),
+    columns: { id: true },
+  });
+  if (!cred) return null;
+  try {
+    await requestExtraction(db, {
+      repositoryId: pr.repositoryId,
+      pullRequestId,
+      actorId: pr.repository.userId,
+      agent: pr.repository.agent,
+      agentModel: pr.repository.agentModel,
+    });
+  } catch (err) {
+    if (err instanceof MemoryExtractionError) return null;
+    throw err;
+  }
+  return { repositoryId: pr.repositoryId };
 }

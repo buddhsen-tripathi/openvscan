@@ -29,8 +29,10 @@ import {
   getMemoryFindings,
   getMemoryItems,
   getMemorySources,
+  learnBacklog,
   learnFromPullRequest,
   setMemory,
+  setMemoryAutoLearn,
 } from "@/lib/memory-server";
 import {
   deleteDaytonaKey,
@@ -57,7 +59,7 @@ import {
   saveSkill,
 } from "@/lib/skills-server";
 
-const queryKeys = {
+export const queryKeys = {
   account: ["account"] as const,
   overview: ["overview"] as const,
   runs: ["runs"] as const,
@@ -212,6 +214,8 @@ export function useMemoryQuery(repositoryId: string) {
   return useQuery({
     queryKey: queryKeys.memory(repositoryId),
     queryFn: () => getMemory({ data: repositoryId }),
+    // Follow the import of past reviews after memory is turned on.
+    refetchInterval: (q) => (q.state.data?.importing ? 4000 : false),
   });
 }
 
@@ -316,6 +320,24 @@ export function useLearnMutation(repositoryId: string) {
   return useMutation({
     mutationFn: (pullRequestId: string) =>
       learnFromPullRequest({ data: { repositoryId, pullRequestId } }),
+    onSettled: invalidate,
+  });
+}
+
+export function useLearnBacklogMutation(repositoryId: string) {
+  const invalidate = useInvalidateMemory(repositoryId);
+  return useMutation({
+    mutationFn: (limit: number) =>
+      learnBacklog({ data: { repositoryId, limit } }),
+    onSettled: invalidate,
+  });
+}
+
+export function useAutoLearnMutation(repositoryId: string) {
+  const invalidate = useInvalidateMemory(repositoryId);
+  return useMutation({
+    mutationFn: (d: { autoLearn: boolean; revision: number }) =>
+      setMemoryAutoLearn({ data: { repositoryId, ...d } }),
     onSettled: invalidate,
   });
 }

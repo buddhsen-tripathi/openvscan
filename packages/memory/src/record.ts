@@ -1,7 +1,7 @@
 import { MEMORY_PR_LIST_LIMIT } from "@openvscan/core";
 import * as schema from "@openvscan/db";
 import { chunk } from "@openvscan/db";
-import { and, asc, count, eq, inArray, lte, ne, notInArray, sql, sum } from "drizzle-orm";
+import { and, asc, count, desc, eq, inArray, lte, ne, notInArray, sql, sum } from "drizzle-orm";
 import { type MemoryDb, runBatch, type Statement } from "./db";
 import { recordPatterns, remediationStatements, staleStatements, sweepStatements } from "./items";
 import { type ChangedFile, collapseRunFindings, coveragePeriods, fixedByMerge, removedPaths, type RunFinding } from "./logic";
@@ -88,6 +88,28 @@ export async function setMemoryEnabled(
   return { enabled: after.enabled, revision: after.revision };
 }
 
+/**
+ * Turn automatic learning from merged pull requests on or off. The same
+ * compare-and-set revision as the main switch.
+ */
+export async function setAutoLearn(
+  db: MemoryDb,
+  input: { repositoryId: string; autoLearn: boolean; expectedRevision: number },
+): Promise<{ autoLearn: boolean; revision: number }> {
+  const s = schema.memorySettings;
+  const current = await db.query.memorySettings.findFirst({ where: eq(s.repositoryId, input.repositoryId) });
+  if (!current?.enabled) throw new MemoryConflictError();
+  if (current.revision !== input.expectedRevision) throw new MemoryConflictError();
+  const next = current.revision + 1;
+  const changed = await db
+    .update(s)
+    .set({ autoLearn: input.autoLearn, revision: next, updatedAt: new Date() })
+    .where(and(eq(s.repositoryId, input.repositoryId), eq(s.revision, current.revision)))
+    .returning({ revision: s.revision });
+  if (!changed.length) throw new MemoryConflictError();
+  return { autoLearn: input.autoLearn, revision: next };
+}
+
 /* -------------------------------- Reviews -------------------------------- */
 
 /** The upsert for one finding: insert it, or fold this run into its history. */
@@ -164,7 +186,12 @@ export type RecordResult = { recorded: true; findings: number } | { recorded: fa
  * and each distinct finding into `memory_finding`. Scanner-only runs count
  * the same as runs with an AI review.
  */
-export async function recordReview(db: MemoryDb, runId: string): Promise<RecordResult> {
+export async function recordReview(
+  db: MemoryDb,
+  runId: string,
+  opts: { patterns?: boolean } = {},
+): Promise<RecordResult> {
+  const patterns = opts.patterns ?? true;
   const run = await db.query.run.findFirst({
     where: eq(schema.run.id, runId),
     columns: {
@@ -190,7 +217,7 @@ export async function recordReview(db: MemoryDb, runId: string): Promise<RecordR
   const key = `review:${run.id}`;
   if (await eventExists(db, run.repositoryId, key)) {
     // A retry after the batch landed: the patterns may not have.
-    await recordPatterns(db, run.repositoryId);
+    if (patterns) await recordPatterns(db, run.repositoryId);
     return { recorded: false, reason: "already recorded" };
   }
 
@@ -242,7 +269,7 @@ export async function recordReview(db: MemoryDb, runId: string): Promise<RecordR
   // One batch is one transaction: the event and the findings land together.
   await runBatch(db, statements);
   // Derived from the history just written; idempotent, so safe to redo.
-  await recordPatterns(db, run.repositoryId);
+  if (patterns) await recordPatterns(db, run.repositoryId);
   return { recorded: true, findings: findings.length };
 }
 
@@ -390,6 +417,19 @@ export async function recordPullRequestClosed(
 
 /* -------------------------------- Status --------------------------------- */
 
+/** How long after turning memory on the dashboard waits for the import. */
+const IMPORT_WINDOW_MS = 30 * 60 * 1000;
+
+export interface ImportSummary {
+  /** Start of the imported window (ISO), and its end: when memory was turned on. */
+  from: string;
+  to: string;
+  reviews: number;
+  merges: number;
+  /** More reviews than one import takes (MEMORY_LIMITS.importReviews). */
+  truncated: boolean;
+}
+
 export async function memoryStatus(db: MemoryDb, repositoryId: string) {
   const [settings, toggles, findingCounts, reviewCount, itemCounts] = await Promise.all([
     db.query.memorySettings.findFirst({ where: eq(schema.memorySettings.repositoryId, repositoryId) }),
@@ -418,10 +458,32 @@ export async function memoryStatus(db: MemoryDb, repositoryId: string) {
       .groupBy(schema.memoryItem.status),
   ]);
   const items = Object.fromEntries(itemCounts.map((r) => [r.status, r.n]));
+  const latest = (type: "memory_imported" | "memory_enabled" | "memory_cleared") =>
+    db.query.memoryEvent.findFirst({
+      where: and(eq(schema.memoryEvent.repositoryId, repositoryId), eq(schema.memoryEvent.type, type)),
+      orderBy: desc(schema.memoryEvent.observedAt),
+      columns: { data: true, observedAt: true },
+    });
+  const [imported, enabledAt, clearedAt] = await Promise.all([
+    latest("memory_imported"),
+    latest("memory_enabled"),
+    latest("memory_cleared"),
+  ]);
+  const since = enabledAt?.observedAt.getTime() ?? 0;
+  // Turned on recently, not imported since, not wiped since: the import is running.
+  const importing =
+    Boolean(settings?.enabled) &&
+    Date.now() - since < IMPORT_WINDOW_MS &&
+    (imported?.observedAt.getTime() ?? 0) < since &&
+    (clearedAt?.observedAt.getTime() ?? 0) < since;
   const byStatus = Object.fromEntries(findingCounts.map((r) => [r.status, r]));
   return {
     enabled: Boolean(settings?.enabled),
+    autoLearn: Boolean(settings?.enabled && settings.autoLearn),
     revision: settings?.revision ?? 0,
+    /** The last import of past reviews, when memory was turned on. */
+    imported: (imported?.data ?? null) as ImportSummary | null,
+    importing,
     coverage: coveragePeriods(toggles as { type: "memory_enabled" | "memory_disabled"; observedAt: Date }[]),
     reviews: reviewCount[0]?.n ?? 0,
     findings: {

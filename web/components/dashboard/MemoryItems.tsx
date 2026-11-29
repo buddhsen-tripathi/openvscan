@@ -12,13 +12,23 @@ import { Field, Input, Textarea } from "@/components/ui/Input";
 import { Select } from "@/components/ui/Select";
 import {
   useAddObservationMutation,
+  useAutoLearnMutation,
+  useLearnBacklogMutation,
   useLearnMutation,
   useMemoryItemMutation,
   useMemoryItemsQuery,
   useMemorySourcesQuery,
 } from "@/lib/api";
 import { cn } from "@/lib/utils";
-import { EmptyState, Loading, Notice, Panel, TabBar } from "./ui";
+import {
+  EmptyState,
+  Loading,
+  Notice,
+  Panel,
+  SettingRow,
+  Switch,
+  TabBar,
+} from "./ui";
 
 type Item = NonNullable<ReturnType<typeof useMemoryItemsQuery>["data"]>[number];
 type Filter = "candidate" | "verified" | "stale" | "archived";
@@ -494,18 +504,67 @@ function AddObservation({
 export function MemoryLearn({
   repositoryId,
   fullName,
+  autoLearn,
+  revision,
 }: {
   repositoryId: string;
   fullName: string;
+  autoLearn: boolean;
+  revision: number;
 }) {
   const { data, isLoading } = useMemorySourcesQuery(repositoryId);
   const learn = useLearnMutation(repositoryId);
+  const backlog = useLearnBacklogMutation(repositoryId);
+  const auto = useAutoLearnMutation(repositoryId);
+  const pending =
+    data?.pullRequests.filter(
+      (p) => p.reviewed && (!p.extraction || p.extraction.status === "failed"),
+    ).length ?? 0;
+  const ready = Boolean(data?.agent && data.hasCredential);
 
   return (
     <Panel
       title="Learn from merged pull requests"
-      description={`The repository's agent${data?.agentLabel ? ` (${data.agentLabel})` : ""} reads one merged pull request's diff, using your credential, and proposes up to ${MEMORY_LIMITS.candidatesPerExtraction} conventions or architecture notes. They wait under To review until you confirm them.`}
+      description={`The repository's agent${data?.agentLabel ? ` (${data.agentLabel})` : ""} reads a merged pull request's diff, using your credential, and proposes up to ${MEMORY_LIMITS.candidatesPerExtraction} conventions or architecture notes. They wait under To review until you confirm them. One pull request is read at a time.`}
+      actions={
+        ready &&
+        pending > 0 && (
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={backlog.isPending}
+            onClick={() => backlog.mutate(pending)}
+          >
+            {backlog.isPending && <Spinner className="animate-spin" />}
+            Learn from the last {pending}
+          </Button>
+        )
+      }
     >
+      {ready && (
+        <SettingRow
+          title="Learn from every merged pull request"
+          description="Reads each pull request as it merges, with your credential. Proposals still wait for you."
+        >
+          <span className="inline-flex items-center gap-2">
+            {auto.isPending && (
+              <Spinner className="size-3.5 animate-spin text-muted-foreground" />
+            )}
+            <Switch
+              checked={autoLearn}
+              onChange={(v) => auto.mutate({ autoLearn: v, revision })}
+              label="Learn from every merged pull request"
+            />
+          </span>
+        </SettingRow>
+      )}
+      {(auto.error || backlog.error) && (
+        <div className="px-5 pb-4">
+          <Notice tone="danger">
+            {errorText(auto.error ?? backlog.error, "Failed to update")}
+          </Notice>
+        </div>
+      )}
       {isLoading || !data ? (
         <Loading className="py-8" />
       ) : !data.agent ? (
@@ -556,6 +615,8 @@ export function MemoryLearn({
                 <div className="flex shrink-0 items-center gap-2 text-[12.5px] text-muted-foreground">
                   {!pr.reviewed ? (
                     <span>No review of the merged commit</span>
+                  ) : x?.status === "queued" ? (
+                    <span>Waiting…</span>
                   ) : busy || starting ? (
                     <span className="inline-flex items-center gap-1.5">
                       <Spinner className="size-3.5 animate-spin" />

@@ -10,6 +10,8 @@ import { z } from "zod";
 export const MEMORY_EVENT_TYPES = [
   "memory_enabled",
   "memory_cleared",
+  /** Past reviews replayed when memory was turned on. */
+  "memory_imported",
   "memory_disabled",
   "review_completed",
   /** What memory gave a review's AI agent: item ids and versions, never text. */
@@ -113,9 +115,14 @@ export const MEMORY_LIMITS = {
   verifiedTtlDays: 365,
   /** Fixes recorded as observations per merged pull request (most severe first). */
   remediationsPerMerge: 25,
-  /** Verified observations one review's agent gets, and their total text (~5,000 tokens). */
-  reviewNotes: 40,
-  reviewChars: 20000,
+  /** Verified observations one review's agent gets, and their total text (~8,000 tokens). */
+  reviewNotes: 60,
+  reviewChars: 32000,
+  /** Turning memory on replays this many days of stored reviews, up to `importReviews`. */
+  importDays: 365,
+  importReviews: 5000,
+  /** Merged pull requests "Learn from the last N" queues at once. */
+  learnBatch: 50,
 } as const;
 
 /* ------------------------------ Extraction ------------------------------- */

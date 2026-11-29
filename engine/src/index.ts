@@ -4,6 +4,7 @@ import { WorkerEntrypoint } from "cloudflare:workers";
 import { eq } from "drizzle-orm";
 import { getDb, githubFor, logRun, schema, updateRun } from "./db";
 import { devRoute } from "./dev";
+import { startNextExtraction } from "./memory-workflow";
 import { runBoxes } from "./sandbox";
 import { prepareUserSandbox } from "./user-sandbox";
 
@@ -59,8 +60,19 @@ export class EngineApi extends WorkerEntrypoint<Env> implements EngineRpc {
     }
   }
 
-  async startMemoryExtraction(extractionId: string, attempt: number): Promise<void> {
-    await this.env.MEMORY_WORKFLOW.create({ id: `${extractionId}-${attempt}`, params: { extractionId } });
+  async runMemoryQueue(repositoryId: string): Promise<void> {
+    await startNextExtraction(this.env, repositoryId);
+  }
+
+  async importMemory(repositoryId: string, revision: number): Promise<void> {
+    try {
+      await this.env.MEMORY_WORKFLOW.create({
+        id: `import-${repositoryId}-${revision}`,
+        params: { kind: "import", repositoryId, revision },
+      });
+    } catch (err) {
+      if (!/already exists/i.test(String(err))) throw err;
+    }
   }
 
   async prepareSandbox(userId: string, retry = false): Promise<SandboxStatus> {

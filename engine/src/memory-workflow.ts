@@ -1,7 +1,12 @@
 import type { AgentProvider } from "@openvscan/core";
 import {
   type ChangedFile,
+  claimNextExtraction,
   extractionContext,
+  finishImport,
+  type ImportStep,
+  importPlan,
+  importSteps,
   knownStatementKeys,
   markExtraction,
   saveExtraction,
@@ -16,15 +21,22 @@ import { buildMemoryPrompt, MEMORY_PATH, MEMORY_TASK, parseMemoryProposal } from
 import { agentBoxFor } from "./sandbox";
 
 /**
- * Memory extraction, one instance per attempt (`<extractionId>-<attempt>`):
- * load → ai:start (diff + prompt, egress = agent) → poll → ai:collect (lock
- * egress, validate, store candidates) → cleanup. Any error marks the
- * extraction failed; a maintainer can retry it.
+ * Repository memory's background work, two kinds:
+ * - extraction, one instance per attempt (`<extractionId>-<attempt>`),
+ *   claimed from the repository's queue: load → ai:start (diff + prompt,
+ *   egress = agent) → poll → ai:collect (lock egress, validate, store
+ *   candidates) → cleanup → next (start the next queued one). Any error
+ *   marks the extraction failed; a maintainer can retry it.
+ * - import (`import-<repositoryId>-<revision>`): replay stored reviews
+ *   when memory is turned on. No sandbox, no AI.
  */
 
-export interface MemoryParams {
-  extractionId: string;
-}
+export type MemoryParams =
+  | { kind?: "extract"; extractionId: string }
+  | { kind: "import"; repositoryId: string; revision: number };
+
+/** Reviews and merges replayed per step. */
+const IMPORT_CHUNK = 20;
 
 const POLL_INTERVAL = "30 seconds";
 const MAX_POLLS = 20; // ≈ 10 minutes
@@ -35,19 +47,22 @@ type Context = NonNullable<Awaited<ReturnType<typeof extractionContext>>>;
 
 export class MemoryWorkflow extends WorkflowEntrypoint<Env, MemoryParams> {
   async run(event: Readonly<WorkflowEvent<MemoryParams>>, step: WorkflowStep) {
-    const { extractionId } = event.payload;
+    const params = event.payload;
+    if (params.kind === "import") return runImport(this.env, step, params.repositoryId, params.revision);
+    const { extractionId } = params;
     const env = this.env;
+    let repositoryId: string | null = null;
     let box: Box | null = null;
 
     try {
       const c = await step.do("load", async () => {
         const db = getDb(env);
         const x = await extractionContext(db, extractionId);
-        if (!x || x.status !== "queued") return null;
-        await markExtraction(db, extractionId, { status: "running", startedAt: new Date() });
-        return x;
+        // Claimed by `claimNextExtraction`, which marked it running.
+        return x && x.status === "running" ? x : null;
       });
       if (!c) return { skipped: true };
+      repositoryId = c.repositoryId;
       const sb = agentBoxFor(env, `memory-${c.id}-${c.attempt}`);
       box = sb;
 
@@ -67,6 +82,7 @@ export class MemoryWorkflow extends WorkflowEntrypoint<Env, MemoryParams> {
         await sb.destroy();
         return true;
       });
+      await step.do("next", async () => startNextExtraction(env, c.repositoryId));
       return result;
     } catch (err) {
       const message = errMsg(err);
@@ -78,9 +94,63 @@ export class MemoryWorkflow extends WorkflowEntrypoint<Env, MemoryParams> {
         }
         return true;
       });
+      if (repositoryId) {
+        const repo = repositoryId;
+        await step.do("next", async () => startNextExtraction(env, repo)).catch(() => {});
+      }
       return { failed: true, error: message };
     }
   }
+}
+
+/**
+ * Start the repository's next queued extraction, if none is running. The
+ * instance id is the attempt's, so starting it twice is a no-op.
+ */
+export async function startNextExtraction(env: Env, repositoryId: string): Promise<string | null> {
+  const db = getDb(env);
+  const next = await claimNextExtraction(db, repositoryId);
+  if (!next) return null;
+  const id = `${next.id}-${next.attempt}`;
+  try {
+    await env.MEMORY_WORKFLOW.create({ id, params: { extractionId: next.id } });
+  } catch (err) {
+    if (/already exists/i.test(String(err))) return id;
+    await markExtraction(db, next.id, { status: "failed", error: "Couldn't start the agent. Try again.", completedAt: new Date() });
+    throw err;
+  }
+  return id;
+}
+
+/** Replay stored reviews into memory, in chunks of durable steps. */
+async function runImport(env: Env, step: WorkflowStep, repositoryId: string, revision: number) {
+  const plan = await step.do("import:plan", async () => importPlan(getDb(env), repositoryId));
+  const loadChangedFiles = async (runId: string) => {
+    const obj = await env.ARTIFACTS.get(`runs/${runId}/files.json`);
+    return obj ? ((await obj.json()) as ChangedFile[]) : null;
+  };
+  let reviews = 0;
+  let merges = 0;
+  for (let i = 0; i * IMPORT_CHUNK < plan.steps.length; i++) {
+    const chunk: ImportStep[] = plan.steps.slice(i * IMPORT_CHUNK, (i + 1) * IMPORT_CHUNK);
+    const r = await step.do(`import:${i}`, { retries: { limit: 3, delay: "10 seconds" } }, async () =>
+      importSteps(getDb(env), repositoryId, chunk, loadChangedFiles),
+    );
+    reviews += r.reviews;
+    merges += r.merges;
+    // Memory was turned off meanwhile: stop here.
+    if (r.stopped) return { stopped: true, reviews, merges };
+  }
+  await step.do("import:finish", async () => {
+    await finishImport(
+      getDb(env),
+      repositoryId,
+      { from: plan.from, to: plan.to, reviews, merges, truncated: plan.truncated },
+      String(revision),
+    );
+    return true;
+  });
+  return { reviews, merges };
 }
 
 async function startExtraction(
