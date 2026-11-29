@@ -2,7 +2,7 @@ import { type AgentProvider, MEMORY_LIMITS } from "@openvscan/core";
 import * as schema from "@openvscan/db";
 import { and, desc, eq, inArray, lt, sql } from "drizzle-orm";
 import { type MemoryDb, runBatch, type Statement } from "./db";
-import { itemStatements } from "./items";
+import { evidenceStatements, itemStatements } from "./items";
 import { statementKey, type ValidCandidate } from "./logic";
 import { isMemoryEnabled } from "./record";
 
@@ -138,7 +138,13 @@ export async function requestExtraction(
 export async function extractionContext(db: MemoryDb, id: string) {
   const x = await db.query.memoryExtraction.findFirst({
     where: eq(mx.id, id),
-    with: { pullRequest: { columns: { number: true, title: true, headSha: true } }, repository: { columns: { userId: true, fullName: true } } },
+    with: {
+      pullRequest: { columns: { number: true, title: true, headSha: true } },
+      repository: {
+        columns: { userId: true, fullName: true, owner: true, name: true, defaultBranch: true },
+        with: { installation: { columns: { installationId: true } } },
+      },
+    },
   });
   if (!x) return null;
   return {
@@ -148,6 +154,10 @@ export async function extractionContext(db: MemoryDb, id: string) {
     repositoryId: x.repositoryId,
     userId: x.repository.userId,
     fullName: x.repository.fullName,
+    owner: x.repository.owner,
+    repo: x.repository.name,
+    defaultBranch: x.repository.defaultBranch,
+    installationId: x.repository.installation.installationId,
     prNumber: x.prNumber,
     prTitle: x.pullRequest.title,
     headSha: x.pullRequest.headSha,
@@ -170,6 +180,82 @@ export async function knownStatementKeys(db: MemoryDb, repositoryId: string): Pr
   return [...new Set(rows.map((r) => statementKey(r.statement)))];
 }
 
+/** An observation already in memory, as the extraction agent sees it. */
+export interface ExistingNote {
+  /** Short handle for the prompt (`n1`, `n2`, …); mapped back to `itemId`. */
+  ref: string;
+  itemId: string;
+  type: "convention" | "architecture";
+  status: "candidate" | "verified" | "stale";
+  statement: string;
+}
+
+/** Most notes the extraction agent is shown, newest first. */
+export const EXISTING_NOTES_LIMIT = 200;
+
+/**
+ * The conventions and architecture notes a new extraction must not repeat,
+ * and may find out of date: unreviewed, verified and stale ones.
+ */
+export async function existingNotes(db: MemoryDb, repositoryId: string): Promise<ExistingNote[]> {
+  const rows = await db
+    .select({
+      itemId: schema.memoryItem.id,
+      type: schema.memoryItem.type,
+      status: schema.memoryItem.status,
+      statement: schema.memoryVersion.statement,
+    })
+    .from(schema.memoryItem)
+    .innerJoin(
+      schema.memoryVersion,
+      and(eq(schema.memoryVersion.itemId, schema.memoryItem.id), eq(schema.memoryVersion.version, schema.memoryItem.currentVersion)),
+    )
+    .where(
+      and(
+        eq(schema.memoryItem.repositoryId, repositoryId),
+        inArray(schema.memoryItem.type, ["convention", "architecture"]),
+        inArray(schema.memoryItem.status, ["candidate", "verified", "stale"]),
+      ),
+    )
+    .orderBy(desc(schema.memoryItem.firstSeenAt), schema.memoryItem.id)
+    .limit(EXISTING_NOTES_LIMIT);
+  return rows.map((r, i) => ({
+    ref: `n${i + 1}`,
+    itemId: r.itemId,
+    type: r.type as ExistingNote["type"],
+    status: r.status as ExistingNote["status"],
+    statement: r.statement,
+  }));
+}
+
+/** Most notes one extraction may mark out of date. */
+export const OUTDATED_PER_EXTRACTION = 20;
+
+/**
+ * The current version of the given notes, if they are still in a state an
+ * extraction may mark out of date. Anything rejected, archived or deleted
+ * since the agent started is left alone.
+ */
+export async function outdatedTargets(
+  db: MemoryDb,
+  repositoryId: string,
+  itemIds: readonly string[],
+): Promise<{ itemId: string; version: number }[]> {
+  const ids = [...new Set(itemIds)].slice(0, OUTDATED_PER_EXTRACTION);
+  if (!ids.length) return [];
+  const rows = await db
+    .select({ itemId: schema.memoryItem.id, version: schema.memoryItem.currentVersion })
+    .from(schema.memoryItem)
+    .where(
+      and(
+        eq(schema.memoryItem.repositoryId, repositoryId),
+        inArray(schema.memoryItem.id, ids),
+        inArray(schema.memoryItem.status, ["candidate", "verified", "stale"]),
+      ),
+    );
+  return rows;
+}
+
 export async function markExtraction(
   db: MemoryDb,
   id: string,
@@ -188,11 +274,33 @@ export async function saveExtraction(
     headSha: string;
     accepted: readonly ValidCandidate[];
     rejected: readonly string[];
+    /** Notes the agent found the current code contradicts. */
+    outdated?: readonly { itemId: string; version: number }[];
     actorId?: string | null;
   },
 ): Promise<void> {
   const at = new Date();
   const statements: Statement[] = [];
+  // Out of date: a verified note turns stale, and every one records the
+  // contradiction, so a maintainer sees why before confirming or re-checking.
+  // An agent's word never confirms, rejects or deletes anything.
+  for (const o of input.outdated ?? []) {
+    statements.push(
+      db
+        .update(schema.memoryItem)
+        .set({ status: "stale", updatedAt: at })
+        .where(and(eq(schema.memoryItem.id, o.itemId), eq(schema.memoryItem.status, "verified"))),
+      ...(await evidenceStatements(db, o.itemId, o.version, [
+        {
+          kind: "pull_request",
+          relation: "contradicts",
+          prNumber: input.prNumber,
+          commitSha: input.headSha,
+          note: `Out of date with the current code (noticed while learning from #${input.prNumber})`,
+        },
+      ])),
+    );
+  }
   for (const c of input.accepted) {
     statements.push(
       ...(await itemStatements(db, input.repositoryId, {

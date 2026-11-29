@@ -48,7 +48,7 @@ Each observation has a status:
 
 - **In use**: verified. Fixes and patterns start here, as do observations you write.
 - **To review**: proposed by the agent, waiting for you.
-- **Needs a look**: a merged pull request removed or renamed a file it cites, or a convention or architecture note hasn't been confirmed for a year. Mark it **still true**, edit or archive it.
+- **Needs a look**: a merged pull request removed or renamed a file it cites, the agent found the current code contradicts it while learning, or a convention or architecture note hasn't been confirmed for a year. Mark it **still true**, edit or archive it.
 - **Archived**: archived or rejected. **Restore** puts it back under To review.
 
 Editing an observation saves a new version; earlier versions are kept. If two people change the same observation at once, the second is asked to reload. **Reject** keeps a proposal from being suggested again; **Delete** removes it for good (OpenVScan may notice the same fix or pattern again later). Every action is kept as an audit trail.
@@ -64,7 +64,11 @@ On a merged pull request whose merged commit OpenVScan reviewed, **Learn** asks 
 
 Pull requests are read one at a time per repository, each in its own sandbox. Every read uses your agent credential, so it counts against your API usage or subscription limits like a review does.
 
-The agent gets only the diff and the pull request's title and file list: no checkout, no findings, and network access to its model API only, as in a review. Its output is checked before anything is kept. A proposal is dropped when it:
+The agent gets the diff, the pull request's title and file list, the default branch as it is now, and the conventions and architecture notes memory already holds (up to 200). It gets no findings, and network access to its model API only, as in a review. Reading the current code keeps it from writing down something a later pull request changed. Seeing the existing notes keeps it from repeating one in other words.
+
+It can also flag existing notes that the current code contradicts. A flagged note shows a warning naming the pull request being read. An observation in use goes back to **Needs a look**, out of reviews until you mark it still true, edit or archive it. One to review stays there, with the warning. The agent never confirms, rejects or deletes anything.
+
+Its output is checked before anything is kept. A proposal is dropped when it:
 
 - cites no lines from the files the pull request changed,
 - contains a link, a credential or something that looks like one,

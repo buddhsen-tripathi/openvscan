@@ -293,14 +293,22 @@ function ItemRow({
         ))}
       </div>
 
-      {item.status === "stale" && contradicts.length > 0 && (
-        <Notice tone="warning" className="mt-3">
-          {contradicts
-            .map((e) => `${e.note ?? "Changed"} in #${e.prNumber}`)
-            .join(". ")}
-          . Check it still holds, then mark it still true, edit or archive it.
-        </Notice>
-      )}
+      {(item.status === "stale" || item.status === "candidate") &&
+        contradicts.length > 0 && (
+          <Notice tone="warning" className="mt-3">
+            {contradicts
+              .map((e) =>
+                e.note?.includes(`#${e.prNumber}`)
+                  ? e.note
+                  : `${e.note ?? "Changed"} in #${e.prNumber}`,
+              )
+              .join(". ")}
+            .{" "}
+            {item.status === "candidate"
+              ? "Check it before confirming it, or reject it."
+              : "Check it still holds, then mark it still true, edit or archive it."}
+          </Notice>
+        )}
 
       {!editing && (
         <div className="mt-3 flex flex-wrap items-center gap-1.5">

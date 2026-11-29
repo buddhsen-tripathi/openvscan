@@ -163,6 +163,8 @@ export const MemoryProposalSchema = z.object({
     )
     // More than are kept, so one extra proposal doesn't fail the whole file.
     .max(30),
+  /** Handles (`n3`) of existing notes the current code contradicts. */
+  outdated: z.array(z.string().trim().max(20)).max(200).default([]),
 });
 export type MemoryProposal = z.infer<typeof MemoryProposalSchema>;
 export type MemoryProposalObservation = MemoryProposal["observations"][number];
@@ -176,5 +178,6 @@ export const MEMORY_PROPOSAL_FORMAT = `{
       "paths": ["src/api/**"],
       "evidence": [{ "path": "src/api/orders.ts", "line": 42, "endLine": 48 }]
     }
-  ]
+  ],
+  "outdated": ["n3"]
 }`;

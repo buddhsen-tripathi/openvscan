@@ -2,6 +2,7 @@ import type { AgentProvider } from "@openvscan/core";
 import {
   type ChangedFile,
   claimNextExtraction,
+  existingNotes,
   extractionContext,
   finishImport,
   type ImportStep,
@@ -9,6 +10,7 @@ import {
   importSteps,
   knownStatementKeys,
   markExtraction,
+  outdatedTargets,
   saveExtraction,
   validateProposals,
 } from "@openvscan/memory";
@@ -16,15 +18,18 @@ import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from "cloud
 import { agentFailure, agentInvocation, CODEX_HOME, CURSOR_CLI_CONFIG, CURSOR_CONFIG_PATH, DIFF_PATH, PROMPT_PATH, TASK_DIR, WORK_DIR } from "./agent";
 import type { Box } from "./box";
 import { markCredentialUsed, prepareAgentAccess } from "./credential";
-import { getDb } from "./db";
-import { buildMemoryPrompt, MEMORY_PATH, MEMORY_TASK, parseMemoryProposal } from "./memory-agent";
+import { getBranchHeadSha } from "@openvscan/github";
+import { getDb, githubFor } from "./db";
+import { buildMemoryPrompt, MEMORY_PATH, MEMORY_TASK, NOTES_PATH, parseMemoryProposal } from "./memory-agent";
 import { agentBoxFor } from "./sandbox";
+import { checkout } from "./workflow";
 
 /**
  * Repository memory's background work, two kinds:
  * - extraction, one instance per attempt (`<extractionId>-<attempt>`),
- *   claimed from the repository's queue: load → ai:start (diff + prompt,
- *   egress = agent) → poll → ai:collect (lock egress, validate, store
+ *   claimed from the repository's queue: load → ai:start (check out the
+ *   default branch as it is now, write the diff, the existing notes and the
+ *   prompt, egress = agent) → poll → ai:collect (lock egress, validate, store
  *   candidates) → cleanup → next (start the next queued one). Any error
  *   marks the extraction failed; a maintainer can retry it.
  * - import (`import-<repositoryId>-<revision>`): replay stored reviews
@@ -66,7 +71,9 @@ export class MemoryWorkflow extends WorkflowEntrypoint<Env, MemoryParams> {
       const sb = agentBoxFor(env, `memory-${c.id}-${c.attempt}`);
       box = sb;
 
-      const started = await step.do("ai:start", { retries: { limit: 1, delay: "10 seconds" } }, async () => startExtraction(env, sb, c));
+      const started = await step.do("ai:start", { retries: { limit: 1, delay: "10 seconds" }, timeout: "15 minutes" }, async () =>
+        startExtraction(env, sb, c),
+      );
       if (!started.ok) throw new Error(started.error);
 
       let outcome: { state: string; exitCode?: number } = { state: "running" };
@@ -77,7 +84,9 @@ export class MemoryWorkflow extends WorkflowEntrypoint<Env, MemoryParams> {
           return s.state === "exited" ? { state: "exited", exitCode: s.exitCode } : { state: s.state };
         });
       }
-      const result = await step.do("ai:collect", async () => collectExtraction(env, sb, c, started.changedPaths, outcome));
+      const result = await step.do("ai:collect", async () =>
+        collectExtraction(env, sb, c, started.changedPaths, started.notes, outcome),
+      );
       await step.do("cleanup", async () => {
         await sb.destroy();
         return true;
@@ -157,7 +166,9 @@ async function startExtraction(
   env: Env,
   sb: Box,
   c: Context,
-): Promise<{ ok: true; changedPaths: string[] } | { ok: false; error: string }> {
+): Promise<
+  { ok: true; changedPaths: string[]; notes: { ref: string; itemId: string }[] } | { ok: false; error: string }
+> {
   const db = getDb(env);
   const diff = await (await env.ARTIFACTS.get(`runs/${c.runId}/pr.diff`))?.text();
   if (!diff) return { ok: false, error: `The diff of #${c.prNumber}'s review is no longer stored.` };
@@ -167,14 +178,45 @@ async function startExtraction(
     : Object.keys(((await (await env.ARTIFACTS.get(`runs/${c.runId}/diff.json`))?.json()) as Record<string, unknown>) ?? {});
 
   await sb.start();
+  // The default branch as it is now, so the agent writes down only what is
+  // still true, and can tell which existing notes later changes made wrong.
+  const currentSha = await getBranchHeadSha(githubFor(env, c.installationId), c.owner, c.repo, c.defaultBranch);
+  await checkout(env, sb, {
+    installationId: c.installationId,
+    owner: c.owner,
+    repo: c.repo,
+    fullName: c.fullName,
+    headSha: currentSha,
+    isPr: false,
+    baseRef: null,
+  });
+  const notes = await existingNotes(db, c.repositoryId);
+
   const provider = c.agent as AgentProvider;
   const access = await prepareAgentAccess(env, db, sb, c.userId, provider);
   if (!access.ok) return { ok: false, error: access.error };
 
   await sb.writeText(DIFF_PATH, diff);
   await sb.writeText(
+    NOTES_PATH,
+    JSON.stringify(
+      notes.map((n) => ({ id: n.ref, type: n.type, statement: n.statement })),
+      null,
+      1,
+    ),
+  );
+  await sb.writeText(
     PROMPT_PATH,
-    buildMemoryPrompt({ repoFullName: c.fullName, prNumber: c.prNumber, prTitle: c.prTitle, headSha: c.headSha, changedFiles: changedPaths }),
+    buildMemoryPrompt({
+      repoFullName: c.fullName,
+      prNumber: c.prNumber,
+      prTitle: c.prTitle,
+      headSha: c.headSha,
+      changedFiles: changedPaths,
+      defaultBranch: c.defaultBranch,
+      currentSha,
+      existingNotes: notes.length,
+    }),
   );
   const inv = agentInvocation(provider, access.kind, c.agentModel, access.keyStandIn, MEMORY_TASK);
   if (provider === "codex") await sb.exec(["mkdir", "-p", CODEX_HOME]);
@@ -183,7 +225,7 @@ async function startExtraction(
   await sb.setEgress(access.egress);
   await sb.startTask(TASK_DIR, inv.argv, { cwd: WORK_DIR, env: { ...inv.env, ...access.env } });
   await markCredentialUsed(db, access.credentialId);
-  return { ok: true, changedPaths };
+  return { ok: true, changedPaths, notes: notes.map((n) => ({ ref: n.ref, itemId: n.itemId })) };
 }
 
 async function collectExtraction(
@@ -191,8 +233,9 @@ async function collectExtraction(
   sb: Box,
   c: Context,
   changedPaths: string[],
+  notes: { ref: string; itemId: string }[],
   outcome: { state: string; exitCode?: number },
-): Promise<{ candidates: number; rejected: number }> {
+): Promise<{ candidates: number; rejected: number; outdated: number }> {
   // Revoke model access first, whatever happened.
   await sb.lockEgress().catch(() => {});
   if (outcome.state === "running") {
@@ -214,6 +257,21 @@ async function collectExtraction(
     changedPaths: new Set(changedPaths),
     knownKeys: new Set(await knownStatementKeys(db, c.repositoryId)),
   });
-  await saveExtraction(db, { id: c.id, repositoryId: c.repositoryId, prNumber: c.prNumber, headSha: c.headSha, accepted, rejected });
-  return { candidates: accepted.length, rejected: rejected.length };
+  // Only handles this extraction was given; anything else is ignored.
+  const byRef = new Map(notes.map((n) => [n.ref, n.itemId]));
+  const outdated = await outdatedTargets(
+    db,
+    c.repositoryId,
+    proposal.outdated.map((ref) => byRef.get(ref)).filter((id): id is string => Boolean(id)),
+  );
+  await saveExtraction(db, {
+    id: c.id,
+    repositoryId: c.repositoryId,
+    prNumber: c.prNumber,
+    headSha: c.headSha,
+    accepted,
+    rejected,
+    outdated,
+  });
+  return { candidates: accepted.length, rejected: rejected.length, outdated: outdated.length };
 }

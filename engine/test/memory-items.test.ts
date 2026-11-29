@@ -16,6 +16,8 @@ import {
   saveExtraction,
   setMemoryEnabled,
   deleteMemory,
+  existingNotes,
+  outdatedTargets,
 } from "@openvscan/memory";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -251,9 +253,50 @@ describe("extraction bookkeeping", () => {
     expect(x).toMatchObject({ status: "completed", candidates: 1 });
   });
 
+  it("shows the next extraction what memory holds, and lets it flag notes out of date", async () => {
+    await addObservation(db, {
+      repositoryId: "r1",
+      actorId: "u1",
+      type: "convention",
+      statement: "Every billing route checks the account owner in requireOwner().",
+    });
+    const notes = await existingNotes(db, "r1");
+    // Only conventions and architecture notes: the engine's own fixes and patterns aren't listed.
+    expect(notes.every((n) => n.type === "convention" || n.type === "architecture")).toBe(true);
+    expect(notes.map((n) => n.ref)).toEqual(notes.map((_, i) => `n${i + 1}`));
+    const candidate = notes.find((n) => n.status === "candidate");
+    const verified = notes.find((n) => n.status === "verified");
+    expect(candidate && verified).toBeTruthy();
+    if (!candidate || !verified) return;
+
+    // Unknown or other repositories' ids are dropped.
+    const targets = await outdatedTargets(db, "r1", [candidate.itemId, verified.itemId, "nope"]);
+    expect(targets).toHaveLength(2);
+    expect(await outdatedTargets(db, "r2", [verified.itemId])).toEqual([]);
+
+    const id = "no-such-extraction";
+    const save = () =>
+      saveExtraction(db, { id, repositoryId: "r1", prNumber: 71, headSha: "e1", accepted: [], rejected: [], outdated: targets });
+    await save();
+    await save(); // a retried step adds nothing
+
+    const after = await items();
+    const v = after.find((i) => i.id === verified.itemId);
+    const c = after.find((i) => i.id === candidate.itemId);
+    // A verified note goes stale (out of reviews) until a maintainer looks; a candidate stays one.
+    expect(v?.status).toBe("stale");
+    expect(c?.status).toBe("candidate");
+    for (const item of [v, c]) {
+      const contra = item?.evidence.filter((e) => e.relation === "contradicts") ?? [];
+      expect(contra).toHaveLength(1);
+      expect(contra[0]).toMatchObject({ prNumber: 71 });
+      expect(contra[0].note).toContain("#71");
+    }
+  });
+
   it("counts items in the status and clears everything on delete", async () => {
     const s = await memoryStatus(db, "r1");
-    expect(s.items).toMatchObject({ candidate: 1, verified: 2 });
+    expect(s.items).toMatchObject({ candidate: 1, verified: 2, stale: 1 });
     await deleteMemory(db, "r1", "u1");
     expect((await memoryStatus(db, "r1")).items).toEqual({ candidate: 0, verified: 0, stale: 0, archived: 0 });
     expect(await db.query.memoryFeedback.findMany()).toHaveLength(0);
