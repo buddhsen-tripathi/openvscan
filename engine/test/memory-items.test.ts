@@ -226,6 +226,12 @@ describe("extraction bookkeeping", () => {
     await expect(requestExtraction(db, { ...base, pullRequestId: "pr4" })).rejects.toBeInstanceOf(MemoryExtractionError);
     await db.update(schema.memoryExtraction).set({ status: "failed" }).where(eq(schema.memoryExtraction.id, id));
     expect(await requestExtraction(db, { ...base, pullRequestId: "pr4" })).toEqual({ id, attempt: 2 });
+    // A third try is the last.
+    await db.update(schema.memoryExtraction).set({ status: "failed" }).where(eq(schema.memoryExtraction.id, id));
+    expect(await requestExtraction(db, { ...base, pullRequestId: "pr4" })).toEqual({ id, attempt: 3 });
+    await db.update(schema.memoryExtraction).set({ status: "failed" }).where(eq(schema.memoryExtraction.id, id));
+    await expect(requestExtraction(db, { ...base, pullRequestId: "pr4" })).rejects.toThrow("after 3 tries");
+    await db.update(schema.memoryExtraction).set({ status: "running", attempt: 3 }).where(eq(schema.memoryExtraction.id, id));
 
     const candidate = {
       type: "architecture" as const,

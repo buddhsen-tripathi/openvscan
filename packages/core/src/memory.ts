@@ -123,6 +123,8 @@ export const MEMORY_LIMITS = {
   importReviews: 5000,
   /** Merged pull requests "Learn from the last N" queues at once. */
   learnBatch: 50,
+  /** Tries to read one pull request before it's given up on. */
+  extractionAttempts: 3,
 } as const;
 
 /* ------------------------------ Extraction ------------------------------- */

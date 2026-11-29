@@ -518,7 +518,11 @@ export function MemoryLearn({
   const auto = useAutoLearnMutation(repositoryId);
   const pending =
     data?.pullRequests.filter(
-      (p) => p.reviewed && (!p.extraction || p.extraction.status === "failed"),
+      (p) =>
+        p.reviewed &&
+        (!p.extraction ||
+          (p.extraction.status === "failed" &&
+            p.extraction.attempt < MEMORY_LIMITS.extractionAttempts)),
     ).length ?? 0;
   const ready = Boolean(data?.agent && data.hasCredential);
 
@@ -637,6 +641,9 @@ export function MemoryLearn({
                         ? `, ${x.rejected.length} dropped`
                         : ""}
                     </span>
+                  ) : x?.status === "failed" &&
+                    x.attempt >= MEMORY_LIMITS.extractionAttempts ? (
+                    <span>Couldn't be read</span>
                   ) : (
                     <Button
                       size="sm"

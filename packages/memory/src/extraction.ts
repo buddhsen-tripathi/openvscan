@@ -47,6 +47,7 @@ export async function extractablePullRequests(db: MemoryDb, repositoryId: string
         pullRequestId: mx.pullRequestId,
         id: mx.id,
         status: mx.status,
+        attempt: mx.attempt,
         candidates: mx.candidates,
         error: mx.error,
         rejected: mx.rejected,
@@ -90,6 +91,9 @@ export async function requestExtraction(
   if (existing) {
     if (existing.status === "completed") throw new MemoryExtractionError(`#${pr.number} was already learned from.`);
     if (existing.status !== "failed") throw new MemoryExtractionError(`#${pr.number} is already being read.`);
+    if (existing.attempt >= MEMORY_LIMITS.extractionAttempts) {
+      throw new MemoryExtractionError(`#${pr.number} couldn't be read after ${MEMORY_LIMITS.extractionAttempts} tries.`);
+    }
     const attempt = existing.attempt + 1;
     const updated = await db
       .update(mx)
@@ -276,6 +280,7 @@ export async function queueLearnBacklog(
     if (queued >= input.limit) break;
     if (!pr.reviewed) continue;
     if (pr.extraction && pr.extraction.status !== "failed") continue;
+    if (pr.extraction && pr.extraction.attempt >= MEMORY_LIMITS.extractionAttempts) continue;
     try {
       await requestExtraction(db, { ...input, pullRequestId: pr.id });
       queued++;

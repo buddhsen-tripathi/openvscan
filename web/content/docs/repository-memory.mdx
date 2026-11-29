@@ -57,7 +57,7 @@ Only observations **in use** will ever reach a reviewer.
 
 ## Learning from merged pull requests
 
-On a merged pull request whose merged commit OpenVScan reviewed, **Learn** asks the repository's AI agent, with your credential, to read that pull request's diff and propose up to 10 conventions or architecture notes. Each pull request is read once (a failed attempt can be retried). Two ways to do it for many pull requests:
+On a merged pull request whose merged commit OpenVScan reviewed, **Learn** asks the repository's AI agent, with your credential, to read that pull request's diff and propose up to 10 conventions or architecture notes. Each pull request is read once; a failed read can be retried, up to 3 tries in all. Two ways to do it for many pull requests:
 
 - **Learn from the last N** queues the most recent merged pull requests (up to 50) not read yet.
 - **Learn from every merged pull request**, off by default, queues each pull request as it merges.
