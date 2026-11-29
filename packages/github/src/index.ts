@@ -203,6 +203,9 @@ export interface PullRequestData {
   html_url: string;
   state: "open" | "closed";
   merged?: boolean;
+  /** Set once merged: the commit the merge produced on the base branch. */
+  merge_commit_sha?: string | null;
+  closed_at?: string | null;
   draft?: boolean;
   user: { login: string; avatar_url?: string; type?: string };
   /** OWNER, MEMBER, COLLABORATOR, CONTRIBUTOR, FIRST_TIMER, NONE, … */

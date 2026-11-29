@@ -134,6 +134,12 @@ export const DOC_TABS: DocTab[] = [
               "Give the AI reviewer your own checklists and conventions as markdown skills, or use the built-in OWASP-based ones.",
           },
           {
+            slug: "repository-memory",
+            title: "Repository memory",
+            description:
+              "An opt-in record of what each repository's reviews found and which findings merged pull requests fixed.",
+          },
+          {
             slug: "agent-credentials",
             title: "Agent credentials",
             description:

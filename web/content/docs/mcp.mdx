@@ -68,6 +68,8 @@ Any MCP client that supports Streamable HTTP and OAuth can connect. Point it at 
 | `get_repository_settings` | A repository's review policy and its 20 most recent pull requests. | `repository` |
 | `update_repository_settings` | Changes a repository's review policy. Fields you leave out keep their current value. | `repository`, and any of `review_trigger`, `skip_drafts`, `base_branches`, `ignore_paths`, `scanners`, `agent` (`null` turns the AI reviewer off), `agent_model`, `focus`, `skills` (ids from `list_skills`; replaces the list), `instructions`, `fail_on` |
 | `list_skills` | The built-in [review skills](/docs/review-skills) and the ones you added, with their ids. | None |
+| `get_memory_snapshot` | What [repository memory](/docs/repository-memory#snapshot) holds: confirmed conventions and architecture notes, recurring patterns, verified fixes with their pull request and commit links, and where findings are open. | `repository`, `as_of` (a past date, `YYYY-MM-DD`), `format` (`markdown` or `json`, default `markdown`) |
+| `get_memory_rewind` | A [rewind](/docs/repository-memory#rewind) of a period of at most a year: pull requests reviewed, new findings, fixes, findings that came back, verdicts, and caveats. | `repository`, `from`, `to` (default today), `format` |
 
 `repository` accepts the repository's OpenVScan id or its `owner/name`. The settings use the same values and rules as the dashboard. See [Repository settings](/docs/repository-settings).
 

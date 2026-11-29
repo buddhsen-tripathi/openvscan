@@ -22,6 +22,7 @@ import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { type FormEvent, type ReactNode, useEffect, useState } from "react";
 import Link from "@/components/AppLink";
 import { AgentLogo } from "@/components/brand/AgentLogo";
+import { RepositoryMemory } from "@/components/dashboard/RepositoryMemory";
 import {
   RunListHead,
   RunRow,
@@ -68,11 +69,16 @@ import {
 } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
-type Tab = "overview" | "settings";
+type Tab = "overview" | "settings" | "memory";
 
 export const Route = createFileRoute("/dashboard/repositories/$id")({
-  validateSearch: (search: Record<string, unknown>): { tab?: "settings" } => ({
-    tab: search.tab === "settings" ? "settings" : undefined,
+  validateSearch: (
+    search: Record<string, unknown>,
+  ): { tab?: "settings" | "memory" } => ({
+    tab:
+      search.tab === "settings" || search.tab === "memory"
+        ? search.tab
+        : undefined,
   }),
   component: RepositoryDetailPage,
 });
@@ -109,7 +115,7 @@ function RepositoryDetailPage() {
 
   const [owner, name] = repo.fullName.split("/");
   const setTab = (t: Tab) =>
-    navigate({ search: t === "settings" ? { tab: t } : {}, replace: true });
+    navigate({ search: t === "overview" ? {} : { tab: t }, replace: true });
 
   return (
     <>
@@ -158,12 +164,15 @@ function RepositoryDetailPage() {
           tabs={[
             { key: "overview", label: "Overview" },
             { key: "settings", label: "Review policy" },
+            { key: "memory", label: "Memory" },
           ]}
         />
       </div>
 
       {tab === "settings" ? (
         <SettingsForm repo={repo} />
+      ) : tab === "memory" ? (
+        <RepositoryMemory repositoryId={repo.id} fullName={repo.fullName} />
       ) : (
         <div className="grid items-start gap-6 xl:grid-cols-[minmax(0,1fr)_360px]">
           <div className="min-w-0 space-y-6">

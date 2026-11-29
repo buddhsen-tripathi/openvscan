@@ -1,14 +1,13 @@
+import { type ChangedFile, type ReviewContext, recordReview, retrieveForReview } from "@openvscan/memory";
 import {
   AGENT_INFO,
   type AgentProvider,
   builtinSkill,
-  type CodexLogin,
   countBySeverity,
   CREDENTIAL_INFO,
   type FailThreshold,
   fitSkillsToBudget,
   isBuiltinSkillId,
-  openSecret,
   isRelevant,
   matchesPath,
   meetsThreshold,
@@ -49,8 +48,7 @@ import {
   TASK_DIR,
   WORK_DIR,
 } from "./agent";
-import { CodexLoginRejected, sandboxAuthFile, usableCodexLogin } from "./codex";
-import { CursorKeyRejected, cursorAccessToken, sandboxCursorToken } from "./cursor";
+import { markCredentialUsed, prepareAgentAccess } from "./credential";
 import {
   appCreds,
   batchAll,
@@ -81,7 +79,6 @@ import {
   type ReportFinding,
   sanitize,
 } from "./report";
-import type { EgressPolicy } from "./outbound";
 import { type Box, CHECKOUT_MARKER } from "./box";
 import { type RunBoxes, runBoxes } from "./sandbox";
 import { prepareUserSandbox } from "./user-sandbox";
@@ -103,6 +100,7 @@ interface ReviewParams {
 /** Everything the pipeline needs, loaded once (step results are durable). */
 interface RunContext {
   runId: string;
+  repositoryId: string;
   userId: string;
   /** `user_daytona`: checkout and scanners run in the repository owner's Daytona account. */
   sandbox: "user_daytona" | null;
@@ -289,6 +287,19 @@ export class ReviewWorkflow extends WorkflowEntrypoint<Env, ReviewParams> {
       const result = await step.do("publish", { ...GH_RETRY, timeout: "5 minutes" }, async () =>
         publish(env, c, checkRunId, stats),
       );
+      // Repository memory is optional: a failure here never fails the review.
+      await step
+        .do("memory:record", { retries: { limit: 2, delay: "10 seconds" } }, async () => {
+          const db = getDb(env);
+          const r = await recordReview(db, runId);
+          if (r.recorded) {
+            await logRun(db, runId, "info", `Added to repository memory (${r.findings} distinct finding(s))`);
+          }
+          return r.recorded;
+        })
+        .catch(async (err) => {
+          await logRun(getDb(env), runId, "warn", `Could not add this review to repository memory: ${errMsg(err)}`);
+        });
       await step.do("cleanup", async () => {
         await destroyAll();
         return true;
@@ -346,6 +357,7 @@ async function loadContext(db: Db, runId: string): Promise<RunContext | null> {
   const repo = run.repository;
   return {
     runId,
+    repositoryId: repo.id,
     userId: repo.userId,
     sandbox: run.sandbox ?? null,
     installationId: repo.installation.installationId,
@@ -407,6 +419,14 @@ async function fetchPrDiff(env: Env, c: RunContext): Promise<DiffInfo> {
   await Promise.all([
     env.ARTIFACTS.put(`runs/${c.runId}/diff.json`, JSON.stringify(map)),
     env.ARTIFACTS.put(`runs/${c.runId}/pr.diff`, unified.text),
+    // Every file with its status, removed and renamed ones included
+    // (diff.json leaves removed files out). Repository memory reads it.
+    env.ARTIFACTS.put(
+      `runs/${c.runId}/files.json`,
+      JSON.stringify(
+        prFiles.map((f): ChangedFile => ({ path: f.filename, status: f.status, previousPath: f.previous_filename ?? null })),
+      ),
+    ),
   ]);
   await updateRun(getDb(env), c.runId, { filesChanged: prFiles.length });
   return {
@@ -645,60 +665,16 @@ async function startAgent(
   if (await isCancelled(db, c.runId)) return { ok: false, error: "cancelled" };
   await updateRun(db, c.runId, { phase: "ai_review" });
 
-  const cred = await db.query.agentCredential.findFirst({
-    where: and(
-      eq(schema.agentCredential.userId, c.userId),
-      eq(schema.agentCredential.provider, provider),
-    ),
-  });
-  if (!cred) {
-    const error = `No ${AGENT_INFO[provider].label} credential configured. Add one in Settings → AI agents.`;
-    await updateRun(db, c.runId, { aiError: error });
-    await logRun(db, c.runId, "warn", error);
-    return { ok: false, error };
-  }
-  if (!env.CREDENTIALS_KEY) throw new Error("CREDENTIALS_KEY is not set on the engine");
   // The sandbox must be up before anything is written to it (in hybrid mode
   // this is the agent's first use of it).
   await ensureRepo(env, sb, c);
-  const kind = cred.kind;
-  let egress: EgressPolicy;
-  /** Placeholders computed per run, added to the agent's environment. */
-  const agentEnv: Record<string, string> = {};
-  /** The stand-in for an API key or token, when the backend provides one. */
-  let keyStandIn: string | undefined;
-  if (kind === "codex_chatgpt_login") {
-    let login: CodexLogin;
-    try {
-      login = await usableCodexLogin(db, env.CREDENTIALS_KEY, cred);
-    } catch (err) {
-      if (!(err instanceof CodexLoginRejected)) throw err;
-      await updateRun(db, c.runId, { aiError: err.message });
-      await logRun(db, c.runId, "warn", err.message);
-      return { ok: false, error: err.message };
-    }
-    const standIn = await sb.credentialStandIn(kind, login.accessToken);
-    await sb.writeText(`${CODEX_HOME}/auth.json`, sandboxAuthFile(login, Date.now(), standIn ?? undefined));
-    egress = { phase: "agent", kind, secret: login.accessToken, accountId: login.accountId };
-  } else if (kind === "cursor_api_key") {
-    const apiKey = await openSecret(env.CREDENTIALS_KEY, { ciphertext: cred.ciphertext, iv: cred.iv }, cred.id);
-    let accessToken: string;
-    try {
-      accessToken = await cursorAccessToken(apiKey);
-    } catch (err) {
-      if (!(err instanceof CursorKeyRejected)) throw err;
-      await updateRun(db, c.runId, { aiError: err.message });
-      await logRun(db, c.runId, "warn", err.message);
-      return { ok: false, error: err.message };
-    }
-    const placeholder = (await sb.credentialStandIn(kind, accessToken)) ?? sandboxCursorToken(accessToken);
-    egress = { phase: "agent", kind, secret: accessToken, placeholder };
-    agentEnv.CURSOR_AUTH_TOKEN = placeholder;
-  } else {
-    const secret = await openSecret(env.CREDENTIALS_KEY, { ciphertext: cred.ciphertext, iv: cred.iv }, cred.id);
-    egress = { phase: "agent", kind, secret };
-    keyStandIn = (await sb.credentialStandIn(kind, secret)) ?? undefined;
+  const access = await prepareAgentAccess(env, db, sb, c.userId, provider);
+  if (!access.ok) {
+    await updateRun(db, c.runId, { aiError: access.error });
+    await logRun(db, c.runId, "warn", access.error);
+    return { ok: false, error: access.error };
   }
+  const { kind, egress, keyStandIn, env: agentEnv } = access;
 
   // Give the agent the scanner findings, most relevant first.
   const findings = await db.query.finding.findMany({
@@ -707,17 +683,22 @@ async function startAgent(
   const ordered = findings
     .sort((a, b) => Number(b.inDiff) - Number(a.inDiff) || severityRank(a.severity) - severityRank(b.severity))
     .slice(0, 200);
-  const findingsJson = ordered.map((f) => ({
-    id: f.id,
-    source: f.source,
-    ruleId: f.ruleId,
-    severity: f.severity,
-    title: f.title,
-    file: f.filePath,
-    line: f.startLine,
-    inDiff: f.inDiff,
-    description: f.description.slice(0, 1500),
-  }));
+  const memory = await loadReviewMemory(db, c, diffInfo, ordered);
+  const findingsJson = ordered.map((f) => {
+    const history = memory?.history.get(f.fingerprint);
+    return {
+      id: f.id,
+      source: f.source,
+      ruleId: f.ruleId,
+      severity: f.severity,
+      title: f.title,
+      file: f.filePath,
+      line: f.startLine,
+      inDiff: f.inDiff,
+      description: f.description.slice(0, 1500),
+      ...(history ? { history } : {}),
+    };
+  });
 
   const diffText = c.isPr ? await (await env.ARTIFACTS.get(`runs/${c.runId}/pr.diff`))?.text() : null;
   await sb.writeText(DIFF_PATH, diffText ?? "(no pull request diff: manual branch review)\n");
@@ -742,6 +723,8 @@ async function startAgent(
       focus: c.focus,
       ignorePaths: c.ignorePaths,
       skills: skillFiles.listed,
+      notes: memory?.notes ?? [],
+      findingHistory: Boolean(memory?.history.size),
     }),
   );
 
@@ -754,10 +737,7 @@ async function startAgent(
   // the proxy (not the sandbox) holds the credential.
   await sb.setEgress(egress);
   await sb.startTask(TASK_DIR, inv.argv, { cwd: WORK_DIR, env: { ...inv.env, ...agentEnv } });
-  await db
-    .update(schema.agentCredential)
-    .set({ lastUsedAt: new Date() })
-    .where(eq(schema.agentCredential.id, cred.id));
+  await markCredentialUsed(db, access.credentialId);
   await logRun(
     db,
     c.runId,
@@ -765,6 +745,39 @@ async function startAgent(
     `AI review started with ${AGENT_INFO[provider].label} (${CREDENTIAL_INFO[kind].label}), ${findingsJson.length} scanner finding(s) to triage`,
   );
   return { ok: true, findingIds: ordered.map((f) => f.id) };
+}
+
+/**
+ * Repository memory for the agent, when the repository keeps one. Optional
+ * like the rest of memory: a failure is logged and the review goes on
+ * without it.
+ */
+async function loadReviewMemory(
+  db: Db,
+  c: RunContext,
+  diffInfo: DiffInfo | null,
+  findings: { fingerprint: string; ruleId: string | null; cwe: string | null }[],
+): Promise<ReviewContext | null> {
+  try {
+    const memory = await retrieveForReview(db, {
+      repositoryId: c.repositoryId,
+      runId: c.runId,
+      changedPaths: diffInfo?.changedFiles ?? [],
+      findings,
+    });
+    if (memory && (memory.notes.length || memory.history.size)) {
+      await logRun(
+        db,
+        c.runId,
+        "info",
+        `Repository memory: ${memory.notes.length} note(s) and the history of ${memory.history.size} finding(s) given to the AI`,
+      );
+    }
+    return memory;
+  } catch (err) {
+    await logRun(db, c.runId, "warn", `Repository memory was left out of the AI review: ${errMsg(err)}`);
+    return null;
+  }
 }
 
 /**

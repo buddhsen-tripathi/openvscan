@@ -151,6 +151,17 @@ function PrivacyPage() {
                 summary and the run log.
               </li>
               <li>
+                <b>Repository memory</b>, if you turn it on for a repository: a
+                history of its findings (rule, file path, severity, the pull
+                requests that reported them and whether a merge fixed them), and
+                short notes on how its code works with the files and lines they
+                rest on. Notes are written by you, by OpenVScan from its own
+                records, or proposed by your AI agent from merged pull requests
+                you pick or, if you turn it on, every merged pull request.
+                Turning memory on also replays the past year of reviews
+                OpenVScan already stored. No source code is stored.
+              </li>
+              <li>
                 <b>Credentials:</b> your AI and Daytona keys, and the GitHub
                 tokens from linking your account, encrypted with AES-GCM. They
                 are decrypted only to run your reviews and are never placed in a

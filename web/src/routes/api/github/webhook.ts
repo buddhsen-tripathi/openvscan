@@ -1,3 +1,4 @@
+import { env } from "cloudflare:workers";
 import {
   PR_COMMAND_INFO,
   PR_COMMANDS,
@@ -17,10 +18,16 @@ import {
   reactToComment,
   verifyWebhookSignature,
 } from "@openvscan/github";
+import {
+  type ChangedFile,
+  queueOnMerge,
+  recordPullRequestClosed,
+} from "@openvscan/memory";
 import { createFileRoute } from "@tanstack/react-router";
 import { and, eq, inArray } from "drizzle-orm";
 import { appOrigin } from "@/lib/auth";
 import { getDb, schema } from "@/lib/db";
+import { getEngine } from "@/lib/engine";
 import { octokitForInstallation } from "@/lib/github";
 import { limitMessage, limitReached, reviewAllowance } from "@/lib/quota";
 import {
@@ -134,6 +141,8 @@ async function upsertPullRequest(repositoryId: string, pr: PullRequestData) {
     baseSha: pr.base.sha,
     // A deleted fork has no head repo; fall back to the ref for display.
     headRepoFullName: pr.head.repo?.full_name ?? pr.head.ref,
+    closedAt: pr.closed_at ? new Date(pr.closed_at) : null,
+    mergeCommitSha: pr.merged ? (pr.merge_commit_sha ?? null) : null,
   };
   const existing = await db.query.pullRequest.findFirst({
     where: and(
@@ -176,6 +185,31 @@ async function handlePullRequest(payload: PullRequestPayload) {
 
   if (payload.action === "closed") {
     await cancelActiveRunsForPr(pr.id, "Pull request closed");
+    await recordPullRequestClosed(getDb(), {
+      pullRequestId: pr.id,
+      merged: Boolean(payload.pull_request.merged),
+      headSha: payload.pull_request.head.sha,
+      mergeCommitSha: payload.pull_request.merge_commit_sha ?? null,
+      closedAt: payload.pull_request.closed_at
+        ? new Date(payload.pull_request.closed_at)
+        : new Date(),
+      // The final review's file list: removed or renamed files make
+      // observations that cite them stale.
+      loadChangedFiles: async (runId) => {
+        const obj = await env.ARTIFACTS.get(`runs/${runId}/files.json`);
+        return obj ? ((await obj.json()) as ChangedFile[]) : null;
+      },
+    })
+      .then(async () => {
+        if (!payload.pull_request.merged) return;
+        // Automatic learning, when the owner turned it on.
+        const queued = await queueOnMerge(getDb(), pr.id);
+        if (queued) await getEngine().runMemoryQueue(queued.repositoryId);
+      })
+      .catch((err) =>
+        // Optional: memory never fails the webhook.
+        console.error("memory: recording the closed pull request failed", err),
+      );
     return;
   }
   if (!triggersReview(repo.reviewTrigger, payload.action)) return;

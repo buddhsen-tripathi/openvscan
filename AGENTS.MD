@@ -25,6 +25,7 @@ It is self-hostable and also offered as a hosted cloud, like PostHog. Scope is
 | Engine Worker `openvscan-engine` | `engine/` | `EngineApi` RPC entrypoint, `ReviewWorkflow` (Cloudflare Workflow), `ScanSandbox` (Durable Object + Container), `Outbound` (egress policy proxy). Owns every write to a run after creation. |
 | `@openvscan/core` | `packages/core` | Enums (statuses, phases, severities, scanners, credential kinds), review policy (`policy.ts`: triggers, models, focus presets, path globs, PR commands), severity helpers, agent review zod schema, AES-GCM `sealSecret`/`openSecret`, Codex `auth.json` parsing (`codex.ts`), review skills (`skills.ts` normalisation/frontmatter/URL rules, `skill-import.ts`, `builtin-skills.ts`), `EngineRpc` interface. |
 | `@openvscan/db` | `packages/db` | Drizzle `sqlite-core` schema + D1 migrations (shared by both Workers). |
+| `@openvscan/memory` | `packages/memory` | Repository memory (opt-in per repo): `record.ts` (`recordReview`, `recordPullRequestClosed`, `setMemoryEnabled`, `memoryStatus`, `deleteMemory`), `items.ts` (observations: engine fixes/patterns, `actOnItem`, `addObservation`, `actOnFinding`, sweeps, staleness), `extraction.ts` (`requestExtraction`, `saveExtraction`), `snapshot.ts` / `rewind.ts` (read-only reports + Markdown); pure rules in `logic.ts` (`collapseRunFindings`, `fixedByMerge`, `coveragePeriods`, `recurringPatterns`, `validateProposals`). Used by both Workers. |
 | `@openvscan/github` | `packages/github` | Octokit App auth, webhook verify, scoped read-only tokens, check runs, reviews, summary comment upsert. Only this package imports octokit. |
 
 All packages are **source-only** (exports point at `src/index.ts`); there is no
@@ -37,7 +38,7 @@ pull_request webhook ─► web: upsert pull_request, dedupe by head sha,
                         cancel superseded runs, insert run (policy snapshot),
                         ENGINE.startRun(runId)
 engine ReviewWorkflow (id = runId), each step durable + retried:
-  load → github:check-run → github:diff (PR files → R2 diff.json / pr.diff)
+  load → github:check-run → github:diff (PR files → R2 diff.json / pr.diff / files.json)
   → sandbox:checkout (git fetch head sha; a PR also fetches its own commits,
     --shallow-exclude=base then --deepen=1, and writes HISTORY_RANGE for
     Gitleaks; falls back to depth 1; egress = checkout)
@@ -46,7 +47,8 @@ engine ReviewWorkflow (id = runId), each step durable + retried:
     (egress = spec.egress; raw → R2;
     parsed → finding)
   → ai:start (decrypt credential, write PROMPT.md + findings + review
-              skills, egress = agent, start agent as a detached task)
+              skills + repository memory, egress = agent, start agent as a
+              detached task)
   → ai:wait:i / ai:poll:i (sleep 30s, poll, honour cancel)  ×≤50
   → ai:collect (lock egress, validate review.json, apply triage, add AI findings)
     (an AI error → ai:failed: lock egress, record ai_error, keep going)
@@ -215,6 +217,80 @@ OWNER/MEMBER/COLLABORATOR with push, or a bot) get scanners only, with
   - `finding`: `source` is a scanner or `ai`. Also `in_diff`, `fingerprint`,
     `ai_verdict` and `ai_reasoning`.
   - `run_log`
+- `memory.ts` (repository memory, all keyed by `repository_id`, cascade):
+  - `memory_settings`: `enabled` (default off) and `revision` for
+    compare-and-set toggles.
+  - `memory_event`: append-only journal (`memory_enabled/disabled/cleared`,
+    `review_completed`, `review_context`, `pr_merged`, `pr_closed`); unique
+    `(repository_id, idempotency_key)` makes replays no-ops.
+  - `memory_finding`: one row per finding fingerprint: first/last seen,
+    `run_count`, `pr_numbers`, `status` open/resolved, `recurrences`,
+    `resolution = fixed_in_pr` only when `fixedByMerge` holds (earlier
+    review of the PR reported it; final review of the merged head ran that
+    scanner `ok` without it; not AI; not ignored).
+    `introduced_pr_number` = first PR whose diff it sat on (`in_diff`).
+    `human_verdict` is a maintainer's verdict: context, never a suppression.
+  - `memory_item` + `memory_version` (immutable text, one row per edit) +
+    `memory_evidence` (PRs, commits, fingerprints, file ranges;
+    `supports`/`contradicts`): observations of type `remediation`,
+    `recurring_pattern` (engine, verified), `convention`, `architecture`
+    (maintainer = verified, agent = `candidate`). Status candidate →
+    verified/rejected, verified → stale/archived. An item with a
+    `dedupe_key` has its id derived from it (`itemIdFor`), so re-writing a
+    draft is a no-op on every primary key. Maintainer actions compare-and-set
+    on `current_version` + `status` (`MemoryItemConflictError`). Only
+    `verified` items may ever reach a reviewer.
+  - `memory_feedback`: audit trail of item/finding actions; kept on item
+    delete with the reason dropped.
+  - Import: turning memory on calls `ENGINE.importMemory(repo, revision)`;
+    `MemoryWorkflow` (`kind: "import"`, instance `import-<repo>-<rev>`)
+    replays stored completed runs and PR closes of the last 365 days (≤5000
+    runs) in time order (`importPlan` → `importSteps` in chunks of 20 →
+    `finishImport`: patterns + `memory_imported` event). AI-free and
+    idempotent. `pull_request.closed_at` / `merge_commit_sha` (webhook)
+    order the merges; older PRs fall back to `updated_at`.
+  - `memory_extraction`: one per merged PR, on request ("Learn", "Learn
+    from the last N" ≤50) or automatically on merge when
+    `memory_settings.auto_learn` (`queueOnMerge`). A per-repo queue:
+    `claimNextExtraction` atomically moves the oldest `queued` to
+    `running` only when none runs (stuck >30 min → failed);
+    `ENGINE.runMemoryQueue(repo)` starts it and each finished extraction
+    starts the next. `MemoryWorkflow`
+    (engine, `MEMORY_WORKFLOW`, instance `<id>-<attempt>`) gives the repo's
+    agent only `pr.diff` of the final review of the merged head (no
+    checkout, egress = agent), reads `memory.json` (`MemoryProposalSchema`),
+    keeps what `validateProposals` passes (evidence in changed files; no
+    links, directives or credentials; ≤10) as candidates. Raw output is not
+    kept.
+  - Retrieval (`retrieve.ts`, at `ai:start` via `loadReviewMemory`): only
+    when enabled; `selectNotes` (deterministic: finding rule/CWE tag >
+    scope path covers a changed file > repo-wide; no remote remediations;
+    ≤100 notes / 40000 chars) over `verified` items, plus per-fingerprint
+    `history` (maintainer verdict, fixed before and back) on the findings
+    JSON. PROMPT.md fences notes in `<repository_memory>` as context that
+    never decides a finding. Journaled as `review_context` (`context:<runId>`,
+    ids + versions only). Errors are logged; the review goes on without it.
+    Recurring patterns use scanner findings only (no AI text).
+  - Writes: engine step `memory:record` after `publish` (errors are logged,
+    never fail the run; also sweeps expired candidates/verified notes and
+    re-derives patterns); web webhook on `pull_request.closed` (fixes,
+    remediation items, stale items via the final run's R2 `files.json`).
+    Each is one D1 batch (a transaction) guarded by the journal key.
+  - Reports (read-only, no model; Memory tab, `getMemorySnapshot` /
+    `getMemoryRewind`, MCP `get_memory_snapshot` / `get_memory_rewind`):
+    `buildSnapshot` lists verified notes by type (caps
+    `snapshotNotes`/`snapshotFixes`), stale ones as "needs a look", each
+    with its basis (engine / maintainer / agent proposal a maintainer
+    confirmed) and evidence links, plus open findings by `componentOf`. An
+    `asOf` date drops later items, versions (v1 counts from `first_seen_at`,
+    since an import writes it later), evidence and findings; a fix that came
+    back counts as fixed unless a run by `asOf` reported it after the fix;
+    statuses are today's. `buildRewind` (≤ `rewindDays`) counts from the
+    journal (`review_completed` runs vs distinct PRs, `pr_merged.fixed`),
+    `memory_finding` (new by `first_seen_at`, verdicts by `human_verdict_at`,
+    AI-only dismissals) and `memory_feedback`; coverage = on-periods ∪
+    import windows since the last `memory_cleared`; caveats for gaps,
+    differing scanners, AI failures, unverifiable merges. Nothing per person.
 - `integer({ mode: "timestamp" })` stores epoch **seconds**.
 - Read every generated migration. For a changed default or constraint,
   drizzle-kit rebuilds the table (`DROP TABLE` + rename). D1 ignores
@@ -295,6 +371,9 @@ OWNER/MEMBER/COLLABORATOR with push, or a bot) get scanners only, with
 | `web/src/routes/api/github/webhook.ts` | `pull_request` (per-repo `review_trigger`), `issue_comment` (`@<app> review/pause/resume/help`, write access only), `check_run` (re-run), installation events |
 | `web/src/routes/api/github/setup.ts` | install callback (`syncInstallation`: personal owner or org admin only; first owner keeps it) |
 | `engine/src/workflow.ts` | the pipeline |
+| `engine/src/memory-workflow.ts` | `MemoryWorkflow`: extraction (prompt in `memory-agent.ts`) and import of past reviews; `startNextExtraction` |
+| `engine/src/credential.ts` | `prepareAgentAccess`: the owner's agent credential → egress policy + sandbox placeholders (review and extraction) |
+| `web/lib/memory-server.ts` | Memory tab: status, observations, finding verdicts, learn from a merged PR |
 | `engine/src/scanners/` | one file per scanner (`ScannerSpec`: argv, ok exit codes, egress, parser); `index.ts` registry, `skipReason`, cap 500/scanner |
 | `engine/src/diff.ts` | PR patch → commentable lines, `in_diff`, unified diff for the agent |
 | `engine/src/report.ts` | conclusion, check output, annotations, inline comments, summary markdown (sanitized) |

@@ -21,6 +21,22 @@ import {
   updateRepositorySettings,
 } from "@/lib/github-server";
 import {
+  actOnMemoryFinding,
+  actOnMemoryItem,
+  addMemoryObservation,
+  clearMemory,
+  getMemory,
+  getMemoryFindings,
+  getMemoryItems,
+  getMemoryRewind,
+  getMemorySnapshot,
+  getMemorySources,
+  learnBacklog,
+  learnFromPullRequest,
+  setMemory,
+  setMemoryAutoLearn,
+} from "@/lib/memory-server";
+import {
   deleteDaytonaKey,
   getSandboxSettings,
   retrySandbox,
@@ -45,13 +61,24 @@ import {
   saveSkill,
 } from "@/lib/skills-server";
 
-const queryKeys = {
+export const queryKeys = {
   account: ["account"] as const,
   overview: ["overview"] as const,
   runs: ["runs"] as const,
   run: (id: string) => ["runs", id] as const,
   credentials: ["credentials"] as const,
   sandbox: ["sandbox"] as const,
+  memory: (repositoryId: string) => ["memory", repositoryId] as const,
+  memoryItems: (repositoryId: string) =>
+    ["memory", repositoryId, "items"] as const,
+  memoryFindings: (repositoryId: string) =>
+    ["memory", repositoryId, "findings"] as const,
+  memorySources: (repositoryId: string) =>
+    ["memory", repositoryId, "sources"] as const,
+  memorySnapshot: (repositoryId: string, asOf: string | null) =>
+    ["memory", repositoryId, "snapshot", asOf] as const,
+  memoryRewind: (repositoryId: string, from: string, to: string) =>
+    ["memory", repositoryId, "rewind", from, to] as const,
   github: ["github"] as const,
   connectableRepos: ["github", "connectable"] as const,
   repositories: ["repositories"] as const,
@@ -184,6 +211,177 @@ export function useDeleteDaytonaKeyMutation() {
     mutationFn: () => deleteDaytonaKey(),
     onSuccess: () =>
       queryClient.invalidateQueries({ queryKey: queryKeys.sandbox }),
+  });
+}
+
+/* -------------------------- Repository memory ------------------------- */
+
+export function useMemoryQuery(repositoryId: string) {
+  return useQuery({
+    queryKey: queryKeys.memory(repositoryId),
+    queryFn: () => getMemory({ data: repositoryId }),
+    // Follow the import of past reviews after memory is turned on.
+    refetchInterval: (q) => (q.state.data?.importing ? 4000 : false),
+  });
+}
+
+export function useSetMemoryMutation(repositoryId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (d: { enabled: boolean; revision: number }) =>
+      setMemory({ data: { repositoryId, ...d } }),
+    onSettled: () =>
+      queryClient.invalidateQueries({
+        queryKey: queryKeys.memory(repositoryId),
+      }),
+  });
+}
+
+export function useClearMemoryMutation(repositoryId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: () => clearMemory({ data: repositoryId }),
+    onSuccess: () =>
+      queryClient.invalidateQueries({
+        queryKey: queryKeys.memory(repositoryId),
+      }),
+  });
+}
+
+export function useMemoryItemsQuery(repositoryId: string, enabled = true) {
+  return useQuery({
+    queryKey: queryKeys.memoryItems(repositoryId),
+    queryFn: () => getMemoryItems({ data: repositoryId }),
+    enabled,
+  });
+}
+
+export function useMemoryFindingsQuery(repositoryId: string, enabled = true) {
+  return useQuery({
+    queryKey: queryKeys.memoryFindings(repositoryId),
+    queryFn: () => getMemoryFindings({ data: repositoryId }),
+    enabled,
+  });
+}
+
+/** `asOf`: a past date (ISO), or null for now. */
+export function useMemorySnapshotQuery(
+  repositoryId: string,
+  asOf: string | null,
+  enabled = true,
+) {
+  return useQuery({
+    queryKey: queryKeys.memorySnapshot(repositoryId, asOf),
+    queryFn: () =>
+      getMemorySnapshot({ data: { repositoryId, asOf: asOf ?? undefined } }),
+    enabled,
+  });
+}
+
+export function useMemoryRewindQuery(
+  repositoryId: string,
+  range: { from: string; to: string } | null,
+) {
+  return useQuery({
+    queryKey: queryKeys.memoryRewind(
+      repositoryId,
+      range?.from ?? "",
+      range?.to ?? "",
+    ),
+    queryFn: () =>
+      getMemoryRewind({
+        data: {
+          repositoryId,
+          from: range?.from ?? "",
+          to: range?.to ?? "",
+        },
+      }),
+    enabled: Boolean(range),
+    retry: false,
+  });
+}
+
+export function useMemorySourcesQuery(repositoryId: string, enabled = true) {
+  return useQuery({
+    queryKey: queryKeys.memorySources(repositoryId),
+    queryFn: () => getMemorySources({ data: repositoryId }),
+    enabled,
+    // Follow extractions while one is queued or running.
+    refetchInterval: (q) =>
+      q.state.data?.pullRequests.some(
+        (p) =>
+          p.extraction?.status === "queued" ||
+          p.extraction?.status === "running",
+      )
+        ? 5000
+        : false,
+  });
+}
+
+/** Everything under the repository's memory key: status, items, findings, sources. */
+function useInvalidateMemory(repositoryId: string) {
+  const queryClient = useQueryClient();
+  return () =>
+    queryClient.invalidateQueries({ queryKey: queryKeys.memory(repositoryId) });
+}
+
+export function useMemoryItemMutation(repositoryId: string) {
+  const invalidate = useInvalidateMemory(repositoryId);
+  return useMutation({
+    mutationFn: (
+      d: Omit<Parameters<typeof actOnMemoryItem>[0]["data"], "repositoryId">,
+    ) => actOnMemoryItem({ data: { repositoryId, ...d } }),
+    onSettled: invalidate,
+  });
+}
+
+export function useAddObservationMutation(repositoryId: string) {
+  const invalidate = useInvalidateMemory(repositoryId);
+  return useMutation({
+    mutationFn: (
+      d: Omit<
+        Parameters<typeof addMemoryObservation>[0]["data"],
+        "repositoryId"
+      >,
+    ) => addMemoryObservation({ data: { repositoryId, ...d } }),
+    onSuccess: invalidate,
+  });
+}
+
+export function useMemoryFindingMutation(repositoryId: string) {
+  const invalidate = useInvalidateMemory(repositoryId);
+  return useMutation({
+    mutationFn: (
+      d: Omit<Parameters<typeof actOnMemoryFinding>[0]["data"], "repositoryId">,
+    ) => actOnMemoryFinding({ data: { repositoryId, ...d } }),
+    onSettled: invalidate,
+  });
+}
+
+export function useLearnMutation(repositoryId: string) {
+  const invalidate = useInvalidateMemory(repositoryId);
+  return useMutation({
+    mutationFn: (pullRequestId: string) =>
+      learnFromPullRequest({ data: { repositoryId, pullRequestId } }),
+    onSettled: invalidate,
+  });
+}
+
+export function useLearnBacklogMutation(repositoryId: string) {
+  const invalidate = useInvalidateMemory(repositoryId);
+  return useMutation({
+    mutationFn: (limit: number) =>
+      learnBacklog({ data: { repositoryId, limit } }),
+    onSettled: invalidate,
+  });
+}
+
+export function useAutoLearnMutation(repositoryId: string) {
+  const invalidate = useInvalidateMemory(repositoryId);
+  return useMutation({
+    mutationFn: (d: { autoLearn: boolean; revision: number }) =>
+      setMemoryAutoLearn({ data: { repositoryId, ...d } }),
+    onSettled: invalidate,
   });
 }
 

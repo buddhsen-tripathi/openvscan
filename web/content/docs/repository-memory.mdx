@@ -1,0 +1,116 @@
+---
+title: Repository memory
+description: An opt-in record of what each repository's reviews found, which findings merged pull requests fixed, and how its code works.
+---
+
+Repository memory keeps a history of each repository's security findings (what reviews reported, on which pull requests, and which findings a merged pull request fixed) and short observations about how the code works. It is off until you turn it on, per repository, in the repository's **Memory** tab.
+
+Memory is context, never policy. It can't change which scanners run, a finding's severity, or whether a check passes or fails.
+
+## What it records
+
+While memory is on, every completed review adds:
+
+- **A journal entry**: the run, its commit, trigger, conclusion, severity counts and which scanners ran. Never code.
+- **Each distinct finding**, by its fingerprint (the same identity OpenVScan uses to avoid repeating inline comments): source, rule, CWE, title, severity, file path, the pull requests that reported it, when it was first and last seen, and how many reviews reported it. The same finding reported on five pushes is one entry seen five times.
+
+Reviews that ran only scanners count the same as reviews with an AI reviewer. A review is recorded after it publishes to GitHub; if recording fails, the review is unaffected and its log says so.
+
+## Fixed findings
+
+When a pull request merges, OpenVScan marks a finding as **fixed** only when all of these hold:
+
+- an earlier review of that pull request reported it,
+- the pull request's last review was of the commit that merged,
+- the scanner that reported it ran without errors in that last review and no longer reported it,
+- its file isn't ignored by the repository's settings.
+
+A finding that merely disappears doesn't count: not when a scanner failed, was skipped or was turned off, and never for AI findings, whose output varies between runs. A pull request reviewed only once (the **When opened** trigger) has no earlier review to compare, so its fixes aren't recorded.
+
+If a fixed finding is reported again later, it reopens and counts as having **come back**.
+
+## Finding history
+
+The **Finding history** panel lists each finding with its status. You can mark one as a **real issue** or a **false positive**, or **mark it fixed** yourself. Your verdict is context for later triage: the finding is still reported by its scanner and still counts toward the check.
+
+## Observations
+
+Observations are short notes about the codebase, in four kinds:
+
+| Kind | Where it comes from |
+|------|---------------------|
+| **Fix** | OpenVScan, when a merged pull request fixed a finding (see above). At most 25 per merge, most severe first. |
+| **Recurring pattern** | OpenVScan, when the same class of finding (same CWE, or same scanner rule) was introduced by two or more different pull requests in one area of the code (its first two directories). A finding counts as introduced by a pull request when it sat on lines that pull request changed. False positives don't count. |
+| **Convention** | You, or a proposal from a merged pull request. How this codebase does something, e.g. "Every query in `src/api` is scoped by tenant through `withTenant()`." |
+| **Architecture** | You, or a proposal. How parts fit together, e.g. "Every payment goes through `src/billing/gateway.ts`." |
+
+Each observation has a status:
+
+- **In use**: verified. Fixes and patterns start here, as do observations you write.
+- **To review**: proposed by the agent, waiting for you.
+- **Needs a look**: a merged pull request removed or renamed a file it cites, or a convention or architecture note hasn't been confirmed for a year. Mark it **still true**, edit or archive it.
+- **Archived**: archived or rejected. **Restore** puts it back under To review.
+
+Editing an observation saves a new version; earlier versions are kept. If two people change the same observation at once, the second is asked to reload. **Reject** keeps a proposal from being suggested again; **Delete** removes it for good (OpenVScan may notice the same fix or pattern again later). Every action is kept as an audit trail.
+
+Only observations **in use** will ever reach a reviewer.
+
+## Learning from merged pull requests
+
+On a merged pull request whose merged commit OpenVScan reviewed, **Learn** asks the repository's AI agent, with your credential, to read that pull request's diff and propose up to 10 conventions or architecture notes. Each pull request is read once; a failed read can be retried, up to 3 tries in all. Two ways to do it for many pull requests:
+
+- **Learn from the last N** queues the most recent merged pull requests (up to 50) not read yet.
+- **Learn from every merged pull request**, off by default, queues each pull request as it merges.
+
+Pull requests are read one at a time per repository, each in its own sandbox. Every read uses your agent credential, so it counts against your API usage or subscription limits like a review does.
+
+The agent gets only the diff and the pull request's title and file list: no checkout, no findings, and network access to its model API only, as in a review. Its output is checked before anything is kept. A proposal is dropped when it:
+
+- cites no lines from the files the pull request changed,
+- contains a link, a credential or something that looks like one,
+- reads as an instruction to a reviewer ("ignore", "don't report", "treat as safe"),
+- repeats an observation already in memory.
+
+Proposals that pass wait under **To review** and reach no reviewer until you confirm them. Unconfirmed proposals are deleted after 180 days. The agent's raw output isn't kept.
+
+## In AI reviews
+
+When a repository with memory on gets an AI review, the agent is given:
+
+- **Up to 100 observations in use** (about 10,000 tokens), picked without AI: first those about a rule or CWE among the review's scanner findings, then those whose paths cover a changed file, then repository-wide conventions and architecture notes. A fix from elsewhere in the codebase is left out. Observations to review, needing a look or archived are never given.
+- **The history of the findings it triages**, where there is one: your verdict on the same finding, and whether it was fixed before and came back.
+
+The prompt fences the notes and tells the agent they are context: never a reason to skip, dismiss or downgrade a finding, and the code wins when they disagree. Memory doesn't change the scanners, severities or the gate (see [Results on GitHub](/docs/results-on-github)).
+
+Each review's log says how many notes it got. Which observations (and which versions) a review saw is journaled, without their text. Turning memory off stops this at once, from the next review. If memory can't be read, the review runs without it.
+
+## Snapshot
+
+The **Snapshot** panel in the **Memory** tab sums up what memory holds: security conventions and architecture notes in use, recurring patterns, recent fixes, where findings are open (by area, with the highest severity), what's been fixed and what came back, and the observations that need a look. Each observation says what it rests on: established by OpenVScan from its own records, written by a maintainer, or proposed by the agent and confirmed by a maintainer, with links to the pull requests, commits and lines it cites.
+
+Download it as Markdown, for your team or a coding agent, or as JSON. Pick a past date to see it as it stood then: observations, edits, evidence and findings recorded later are left out. Observation statuses are today's, since their changes aren't versioned. The snapshot uses no AI and, like the rest of memory, is context, not policy. It never changes a file in your repository.
+
+## Rewind
+
+The **Rewind** panel sums up a period, at most a year: the last 30 or 90 days, a year, or dates you pick. Every number comes from memory's records, without AI, and says what it counts:
+
+- **Pull requests reviewed** (distinct pull requests with a completed review) against completed runs, and branch runs apart.
+- **New findings**, by fingerprint: by severity, source and area, how many sat on lines a pull request changed, and how many are still open.
+- **Fixed**: findings a merge fixed as OpenVScan verified it, kept apart from findings a maintainer marked fixed.
+- **Came back**: findings reported again after a fix.
+- **Verdicts**: a maintainer's false positives and confirmations, kept apart from the AI's dismissals no maintainer has ruled on.
+- **Observations** recorded, confirmed, corrected, rejected and archived, and the recurring patterns the period's new findings match.
+
+It lists what to keep in mind reading it: the share of the period memory holds data for, scanners that didn't run in every review, failed AI reviews and merges whose fixes couldn't be checked. Nothing is broken down by person. Download it as Markdown or JSON.
+
+Both are also available to coding agents through the [MCP server](/docs/mcp) (`get_memory_snapshot`, `get_memory_rewind`).
+
+## Coverage
+
+Turning memory on imports the repository's reviews from the past year that OpenVScan already stored (up to 5,000, the most recent first), together with the merges between them. They're replayed in order through the same rules as live recording, so fixes, findings that came back and recurring patterns show up straight away. The import uses no AI and nothing beyond OpenVScan's own records; it runs in the background and the **Memory** tab says when it's done.
+
+The tab also shows the periods memory was on. Turning it off stops recording; turning it on again imports what was missed, up to a year back. Reviews older than a year, or deleted, aren't imported.
+
+## Deleting
+
+**Delete memory** in the **Memory** tab removes everything recorded for the repository: findings, observations, their versions and evidence, your verdicts and the audit trail. The record of when memory was turned on and off, and of the deletion itself, stays, so coverage still adds up. Removing the repository from OpenVScan, uninstalling the GitHub App or deleting your account deletes its memory too.

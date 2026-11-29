@@ -85,6 +85,13 @@
       "when": 1795963769524,
       "tag": "0011_per_account_review_limit",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "6",
+      "when": 1795963965352,
+      "tag": "0012_repository_memory",
+      "breakpoints": true
     }
   ]
 }

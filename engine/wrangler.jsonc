@@ -54,6 +54,12 @@
       "name": "openvscan-review",
       "binding": "REVIEW_WORKFLOW",
       "class_name": "ReviewWorkflow"
+    },
+    {
+      // Repository memory: an agent reads one merged pull request's diff.
+      "name": "openvscan-memory",
+      "binding": "MEMORY_WORKFLOW",
+      "class_name": "MemoryWorkflow"
     }
   ],
   "d1_databases": [

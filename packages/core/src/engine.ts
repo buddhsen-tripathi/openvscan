@@ -24,6 +24,17 @@ export interface EngineRpc {
    * snapshot that failed.
    */
   prepareSandbox(userId: string, retry?: boolean): Promise<SandboxStatus>;
+  /**
+   * Start the repository's next queued memory extraction, if none is
+   * running (see `requestExtraction` in `@openvscan/memory`). Each finished
+   * extraction starts the next, so one call drains the queue.
+   */
+  runMemoryQueue(repositoryId: string): Promise<void>;
+  /**
+   * Replay the repository's stored reviews into memory (memory was just
+   * turned on at settings `revision`). Idempotent per revision.
+   */
+  importMemory(repositoryId: string, revision: number): Promise<void>;
 }
 
 /** Where a user's own sandbox account stands, for the settings page. */
