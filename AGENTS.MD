@@ -141,7 +141,8 @@ OWNER/MEMBER/COLLABORATOR with push, or a bot) get scanners only, with
   of `git rev-parse HEAD:engine/container`, set by `engine/scripts/deploy.sh`);
   the workflow waits on it in `sandbox:image:i` steps before checkout.
 - Weekly limit (`web/lib/quota.ts`): rolling 7 days per repo owner, counting
-  runs with `sandbox IS NULL`. Checked before superseded runs are cancelled
+  runs with `sandbox IS NULL`. The number is `user.review_limit` (set by an
+  operator in D1), else `FREE_REVIEWS_PER_WEEK` (`accountLimit`). Checked before superseded runs are cancelled
   (webhook posts a neutral "Weekly review limit reached" check; comment
   replies; manual/rerun throw `ReviewLimitError`). Unset = no limit.
 
@@ -187,6 +188,8 @@ OWNER/MEMBER/COLLABORATOR with push, or a bot) get scanners only, with
 
 - `auth.ts`:
   - `user`: `id` is the WorkOS user id; mirrors the WorkOS profile.
+    `review_limit`: this account's weekly limit (null = default); never
+    written by sign-in.
   - `github_account`: one per user and per GitHub id. Sealed
     `{ accessToken, refreshToken }`, AAD = row id, plus `expires_at`.
 - `github.ts`:
@@ -400,7 +403,8 @@ pnpm run deploy           # engine, then web (`pnpm deploy` alone is a pnpm buil
   `github_account` tokens; rotating it signs everyone out.
 - **Secrets, web only:** `WORKOS_CLIENT_ID`, `WORKOS_API_KEY`, `GITHUB_APP_SLUG`,
   `GITHUB_WEBHOOK_SECRET`, `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`.
-  Optional `FREE_REVIEWS_PER_WEEK` (the hosted service sets 5).
+  Optional `FREE_REVIEWS_PER_WEEK` (the hosted service sets 5; the
+  default, overridden per account by `user.review_limit`).
 - **Web vars** (`web/wrangler.jsonc`): `VITE_APP_URL` (public origin),
   `WORKOS_AUTHKIT_DOMAIN` (MCP only; empty turns `/mcp`
   off).

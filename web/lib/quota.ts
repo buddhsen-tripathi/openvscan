@@ -4,10 +4,11 @@ import { getEnv } from "@/src/lib/env";
 
 /**
  * The hosted service's weekly review limit. It keeps the cost of the
- * deployment's own sandboxes in check: each account gets FREE_REVIEWS_PER_WEEK
- * reviews per rolling 7 days, counted over the repositories it owns. Reviews
- * that run in the owner's own Daytona account don't count, and a deployment
- * without the setting (any self-hosted one, by default) has no limit.
+ * deployment's own sandboxes in check: each account gets its own number of
+ * reviews per rolling 7 days (`user.review_limit`), counted over the
+ * repositories it owns, or FREE_REVIEWS_PER_WEEK when that is empty. Reviews
+ * that run in the owner's own Daytona account don't count, and an account
+ * with neither (any self-hosted deployment, by default) has no limit.
  */
 
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
@@ -23,9 +24,21 @@ export interface ReviewAllowance {
   ownSandbox: boolean;
 }
 
+const positive = (n: number | null | undefined): number | null =>
+  n != null && Number.isInteger(n) && n > 0 ? n : null;
+
+/** The deployment default, from FREE_REVIEWS_PER_WEEK. */
 export function weeklyLimit(): number | null {
-  const n = Number.parseInt(getEnv("FREE_REVIEWS_PER_WEEK") ?? "", 10);
-  return Number.isFinite(n) && n > 0 ? n : null;
+  return positive(Number.parseInt(getEnv("FREE_REVIEWS_PER_WEEK") ?? "", 10));
+}
+
+/** One account's limit: its own number, else the deployment default. */
+export async function accountLimit(userId: string): Promise<number | null> {
+  const row = await getDb().query.user.findFirst({
+    where: eq(schema.user.id, userId),
+    columns: { reviewLimit: true },
+  });
+  return positive(row?.reviewLimit) ?? weeklyLimit();
 }
 
 /** Where the next review of this user's repositories would run, and whether it may. */
@@ -39,7 +52,7 @@ export async function reviewAllowance(
   });
   // A key whose image failed falls back to the hosted sandboxes until it's fixed.
   const ownSandbox = Boolean(account && account.snapshotState !== "failed");
-  const limit = weeklyLimit();
+  const limit = await accountLimit(userId);
   if (limit === null) return { limit, used: 0, nextAt: null, ownSandbox };
 
   const since = new Date(Date.now() - WEEK_MS);
@@ -79,7 +92,7 @@ export function limitMessage(a: ReviewAllowance): string {
   const when = a.nextAt
     ? ` The next one frees up on ${a.nextAt.toUTCString().replace(/:\d\d GMT$/, " UTC")}.`
     : "";
-  return `This account has used its ${a.limit} free reviews for the last 7 days on the hosted service.${when} For unlimited reviews, add your own Daytona API key in Settings, or self-host OpenVScan on your own Cloudflare account.`;
+  return `This account has used its ${a.limit} free review${a.limit === 1 ? "" : "s"} for the last 7 days on the hosted service.${when} For unlimited reviews, add your own Daytona API key in Settings, or self-host OpenVScan on your own Cloudflare account.`;
 }
 
 export class ReviewLimitError extends Error {

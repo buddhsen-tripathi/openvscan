@@ -3,7 +3,7 @@ import { createServerFn } from "@tanstack/react-start";
 import { eq } from "drizzle-orm";
 import { getDb, schema } from "@/lib/db";
 import { getEngine } from "@/lib/engine";
-import { limitReached, reviewAllowance, weeklyLimit } from "@/lib/quota";
+import { limitReached, reviewAllowance } from "@/lib/quota";
 import { requireUserId } from "@/lib/user";
 import { getEnv } from "@/src/lib/env";
 
@@ -56,8 +56,8 @@ export const getSandboxSettings = createServerFn({ method: "GET" }).handler(
     }
     const allowance = await reviewAllowance(userId);
     return {
-      // Only the hosted service has a limit to lift; keep showing a saved key.
-      available: weeklyLimit() !== null || Boolean(account),
+      // Only an account with a limit has one to lift; keep showing a saved key.
+      available: allowance.limit !== null || Boolean(account),
       encryptionConfigured: Boolean(getEnv("CREDENTIALS_KEY")),
       allowance: { ...allowance, limitReached: limitReached(allowance) },
       account: account ?? null,
