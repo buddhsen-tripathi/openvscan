@@ -66,6 +66,9 @@ describe("parseOsv", () => {
     expect(mal?.severity).toBe("critical");
     expect(mal?.metadata.malicious).toBe(true);
     expect(aiMayDismiss({ source: "osv", ruleId: mal?.ruleId })).toBe(false);
+    expect(aiMayDismiss({ source: "gitleaks", ruleId: "generic-api-key" })).toBe(true);
+    expect(aiMayDismiss({ source: "gitleaks", ruleId: "github-pat" })).toBe(false);
+    expect(aiMayDismiss({ source: "gitleaks", ruleId: null })).toBe(false);
     expect(aiMayDismiss({ source: "osv", ruleId: "GHSA-35jh-r3h4-6jhm" })).toBe(true);
   });
 
