@@ -208,6 +208,7 @@ Open the code, then pick one verdict:
 - \`false_positive\`: give the concrete reason (test fixture, dead code, sanitised at file:line, trusted input, placeholder value).
 - \`needs_review\`: depends on something you cannot see.
 Correct the severity if the scanner over- or under-rates it. For dependency CVEs, judge whether the vulnerable code path is used; don't re-report the CVE.
+For Gitleaks \`generic-api-key\` (a guess from keywords and randomness), open the line: an identifier, rule name, hash, UUID or obvious placeholder is \`false_positive\`; anything that could be a working credential is \`confirmed\`. Other Gitleaks rules match a real key format: treat them as real unless the value is plainly a documented example.
 
 ## 2. Find what the scanners missed
 Only issues this ${c.pr ? "PR introduces (added or changed lines, or code they make reachable)" : "branch contains"}. Pre-existing issues are out of scope.

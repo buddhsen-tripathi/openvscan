@@ -21,14 +21,22 @@ export interface GateFinding {
 }
 
 /**
+ * Gitleaks rules matched by keyword and entropy rather than a provider's key
+ * format. They flag identifiers, hashes and config names as often as real
+ * keys, so the AI may dismiss them after reading the code.
+ */
+export const GITLEAKS_HEURISTIC_RULES: readonly string[] = ["generic-api-key"];
+
+/**
  * Can the AI's "false positive" verdict take this finding out of the gate?
- * Not for committed secrets or known-malicious packages: the AI reads
- * attacker-controlled code, and a comment like "test fixture" must not be
- * enough to wave a live key or a backdoored dependency through. Its
- * reasoning is still shown.
+ * Not for format-matched secrets (an AWS key, a GitHub token, a private
+ * key) or known-malicious packages: the AI reads attacker-controlled code,
+ * and a comment like "test fixture" must not be enough to wave a live key
+ * or a backdoored dependency through. Its reasoning is still shown. Either
+ * way a dismissal never turns the check green (`isOverruled`).
  */
 export function aiMayDismiss(f: Pick<GateFinding, "source"> & { ruleId?: string | null }): boolean {
-  if (f.source === "gitleaks") return false;
+  if (f.source === "gitleaks") return GITLEAKS_HEURISTIC_RULES.includes(f.ruleId ?? "");
   if (f.source === "osv" && f.ruleId?.startsWith("MAL-")) return false;
   return true;
 }

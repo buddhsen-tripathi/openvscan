@@ -144,7 +144,7 @@ To get that history, checkout fetches the pull request's commits, stopping at th
 
 A secret still in the head commit is reported on its file and line, and is in the diff when that line is. A secret a later commit removed is reported on its file with no line, notes the commit that added it, and always counts as part of the change. Only the commit id is kept; Gitleaks' author name, email and commit message are dropped.
 
-Both runs use the default rules of the pinned release. A `.gitleaks.toml`, `.gitleaksignore` or `gitleaks:allow` comment in the pull request has no effect. `--redact` keeps the secret value out of Gitleaks' output, so OpenVScan never sees or stores it. Every leak is reported as `high` severity with CWE-798, and the remediation tells you to revoke and rotate the credential, remove it from the code, and load it from a secret manager or environment variable. The AI can't dismiss a secret.
+Both runs use the default rules of the pinned release. A `.gitleaks.toml`, `.gitleaksignore` or `gitleaks:allow` comment in the pull request has no effect. `--redact` keeps the secret value out of Gitleaks' output, so OpenVScan never sees or stores it. Every leak is reported as `high` severity with CWE-798, and the remediation tells you to revoke and rotate the credential, remove it from the code, and load it from a secret manager or environment variable. The AI can't dismiss a secret Gitleaks matched by its format. It can dismiss a `generic-api-key` match, which Gitleaks guesses from keywords and randomness, after reading the code; the check is then neutral rather than passing, the match is listed in the summary and gets no inline comment.
 
 ## Trivy
 

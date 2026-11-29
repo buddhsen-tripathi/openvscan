@@ -15,7 +15,7 @@ Otherwise the review **fails** when at least one finding meets all three conditi
 
 - its severity is at or above the fail threshold,
 - it is in the diff, meaning on a line the pull request added or modified (see [Scanners](/docs/scanners#in-the-diff)),
-- the AI review did not mark it `false_positive`. Secrets found by Gitleaks and known-malicious packages found by OSV-Scanner are the exception: the agent's verdict is shown, but it cannot take them out of the gate.
+- the AI review did not mark it `false_positive`. Secrets Gitleaks matched by their format (an AWS key, a GitHub token, a private key, and so on) and known-malicious packages found by OSV-Scanner are the exception: the agent's verdict is shown, but it cannot take them out of the gate. Gitleaks' `generic-api-key` rule, which guesses from keywords and randomness and often flags identifiers or config names, is not an exception: the agent can dismiss it after reading the code.
 
 If no finding meets all three, the review **passes**, with one exception: when the only findings that would have failed it are ones the agent dismissed, the review is **neutral**. The agent reads code from the pull request, so its dismissal alone never turns the check green. The summary comment lists those findings under **Dismissed by the AI, would otherwise block**.
 
@@ -28,7 +28,8 @@ With the default threshold of **High**:
 | High severity, on a changed line | Fail |
 | High severity, on a changed line, marked `false_positive` by the agent | Neutral, listed for a person to check |
 | Low severity, on a changed line, marked `false_positive` by the agent | Pass |
-| A Gitleaks secret on a changed line, marked `false_positive` by the agent | Fail |
+| A Gitleaks secret matched by its format (e.g. `aws-access-token`) on a changed line, marked `false_positive` by the agent | Fail |
+| A Gitleaks `generic-api-key` match on a changed line, marked `false_positive` by the agent | Neutral, listed for a person to check |
 | Critical severity, in a file the pull request did not touch | Pass, reported as pre-existing |
 | Medium severity, on a changed line | Pass, reported as a lower-severity finding |
 

@@ -61,10 +61,23 @@ describe("decideConclusion", () => {
     expect(decideConclusion([f({ aiVerdict: "false_positive", severity: "low" })], ctx)).toBe("pass");
     expect(decideConclusion([f({ aiVerdict: "false_positive", inDiff: false })], ctx)).toBe("pass");
   });
-  it("never lets the AI dismiss a committed secret", () => {
-    const secret = f({ source: "gitleaks", aiVerdict: "false_positive", aiReasoning: "test fixture" });
+  it("never lets the AI dismiss a format-matched secret", () => {
+    const secret = f({ source: "gitleaks", ruleId: "aws-access-token", aiVerdict: "false_positive", aiReasoning: "test fixture" });
     expect(decideConclusion([secret], ctx)).toBe("fail");
     expect(buildSummaryComment([secret], "fail", ctx)).not.toContain("dismissed by the AI");
+  });
+  it("lets the AI dismiss a generic-api-key match, as neutral and without an inline comment", () => {
+    const generic = f({
+      source: "gitleaks",
+      ruleId: "generic-api-key",
+      aiVerdict: "false_positive",
+      aiReasoning: "an OWASP rule name, not a key",
+    });
+    expect(decideConclusion([generic], ctx)).toBe("neutral");
+    expect(buildSummaryComment([generic], "neutral", ctx)).toContain("would otherwise block");
+    // Confirmed or untriaged, it still fails.
+    expect(decideConclusion([{ ...generic, aiVerdict: "confirmed" }], ctx)).toBe("fail");
+    expect(decideConclusion([{ ...generic, aiVerdict: null }], ctx)).toBe("fail");
   });
   it("lists overruled findings in the summary", () => {
     const body = buildSummaryComment([f({ aiVerdict: "false_positive" })], "neutral", ctx);
