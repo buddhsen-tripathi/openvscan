@@ -215,7 +215,7 @@ export async function remediationStatements(
 }
 
 /** Most history rows pattern detection reads, newest first. */
-const PATTERN_SCAN_LIMIT = 2000;
+const PATTERN_SCAN_LIMIT = 5000;
 
 /**
  * Re-derive recurring patterns from the finding history and store new ones.
@@ -620,7 +620,7 @@ export interface MemoryItemView {
 }
 
 /** Most items one listing returns. */
-export const MEMORY_ITEMS_LIMIT = 500;
+export const MEMORY_ITEMS_LIMIT = 2000;
 
 export async function listMemoryItems(db: MemoryDb, repositoryId: string): Promise<MemoryItemView[]> {
   const rows = await db
@@ -675,7 +675,7 @@ export async function listMemoryItems(db: MemoryDb, repositoryId: string): Promi
 }
 
 /** Most history rows one listing returns. */
-export const MEMORY_FINDINGS_LIMIT = 200;
+export const MEMORY_FINDINGS_LIMIT = 1000;
 
 export async function listMemoryFindings(db: MemoryDb, repositoryId: string) {
   return db

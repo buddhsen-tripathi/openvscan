@@ -106,13 +106,13 @@ export const MEMORY_LIMITS = {
   /** Paths or globs an observation applies to. */
   scopePaths: 8,
   evidence: 8,
-  candidatesPerExtraction: 5,
+  candidatesPerExtraction: 10,
   /** Unreviewed candidates are deleted after this many days. */
   candidateTtlDays: 180,
   /** Conventions and architecture notes need re-confirming after this many days. */
   verifiedTtlDays: 365,
   /** Fixes recorded as observations per merged pull request (most severe first). */
-  remediationsPerMerge: 10,
+  remediationsPerMerge: 25,
   /** Verified observations one review's agent gets, and their total text (~5,000 tokens). */
   reviewNotes: 40,
   reviewChars: 20000,
@@ -148,7 +148,7 @@ export const MemoryProposalSchema = z.object({
       }),
     )
     // More than are kept, so one extra proposal doesn't fail the whole file.
-    .max(20),
+    .max(30),
 });
 export type MemoryProposal = z.infer<typeof MemoryProposalSchema>;
 export type MemoryProposalObservation = MemoryProposal["observations"][number];

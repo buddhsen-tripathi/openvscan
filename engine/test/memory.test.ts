@@ -189,16 +189,16 @@ describe("validateProposals", () => {
   });
 
   it("strips invisible characters and drops duplicates and extras", () => {
-    const many = Array.from({ length: 7 }, (_, i) => ({
+    const many = Array.from({ length: 12 }, (_, i) => ({
       type: "architecture",
       statement: `Module ${i} talks to the database only through src/api/db.ts\u200b.`,
       evidence: [{ path: "./src/api/db.ts" }],
     }));
     const obs = MemoryProposalSchema.parse({ observations: [...many, many[0]] }).observations;
     const { accepted, rejected } = validateProposals(obs, ctx);
-    expect(accepted).toHaveLength(5);
+    expect(accepted).toHaveLength(10);
     expect(accepted[0].statement).not.toContain("\u200b");
-    expect(rejected).toEqual(["#6: over the limit of 5", "#7: over the limit of 5", "#8: already in memory"]);
+    expect(rejected).toEqual(["#11: over the limit of 10", "#12: over the limit of 10", "#13: already in memory"]);
   });
 
   it("cleans repository paths", () => {

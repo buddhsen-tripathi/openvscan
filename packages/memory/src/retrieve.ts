@@ -1,6 +1,6 @@
 import * as schema from "@openvscan/db";
 import { chunk } from "@openvscan/db";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray } from "drizzle-orm";
 import type { MemoryDb } from "./db";
 import { findingTags, type SelectedNote, selectNotes } from "./logic";
 import { isMemoryEnabled } from "./record";
@@ -28,8 +28,8 @@ export interface ReviewContext {
   history: Map<string, FindingHistory>;
 }
 
-/** Most verified items considered before ranking. */
-const ITEM_SCAN_LIMIT = 500;
+/** Most verified items considered before ranking, most recently confirmed first. */
+const ITEM_SCAN_LIMIT = 5000;
 
 export async function retrieveForReview(
   db: MemoryDb,
@@ -59,6 +59,7 @@ export async function retrieveForReview(
     .innerJoin(mv, and(eq(mv.itemId, mi.id), eq(mv.version, mi.currentVersion)))
     // Only verified observations ever reach a reviewer.
     .where(and(eq(mi.repositoryId, input.repositoryId), eq(mi.status, "verified")))
+    .orderBy(desc(mi.lastVerifiedAt), desc(mi.updatedAt))
     .limit(ITEM_SCAN_LIMIT);
   const notes = selectNotes(candidates, { changedPaths: input.changedPaths, findingTags: findingTags(input.findings) });
 

@@ -244,7 +244,7 @@ OWNER/MEMBER/COLLABORATOR with push, or a bot) get scanners only, with
     agent only `pr.diff` of the final review of the merged head (no
     checkout, egress = agent), reads `memory.json` (`MemoryProposalSchema`),
     keeps what `validateProposals` passes (evidence in changed files; no
-    links, directives or credentials; ≤5) as candidates. Raw output is not
+    links, directives or credentials; ≤10) as candidates. Raw output is not
     kept.
   - Retrieval (`retrieve.ts`, at `ai:start` via `loadReviewMemory`): only
     when enabled; `selectNotes` (deterministic: finding rule/CWE tag >

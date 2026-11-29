@@ -32,7 +32,7 @@ async function finalReview(db: MemoryDb, pr: { id: string; headSha: string }) {
 }
 
 /** Merged pull requests a maintainer can extract from, newest first, with any extraction so far. */
-export async function extractablePullRequests(db: MemoryDb, repositoryId: string, limit = 20) {
+export async function extractablePullRequests(db: MemoryDb, repositoryId: string, limit = 50) {
   const prs = await db.query.pullRequest.findMany({
     where: and(eq(schema.pullRequest.repositoryId, repositoryId), eq(schema.pullRequest.state, "merged")),
     columns: { id: true, number: true, title: true, author: true, headSha: true, updatedAt: true },
