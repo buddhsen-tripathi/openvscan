@@ -10,6 +10,7 @@ import {
 } from "@/lib/api";
 import { MemoryFindings } from "./MemoryFindings";
 import { MemoryLearn, MemoryObservations } from "./MemoryItems";
+import { MemoryRewind, MemorySnapshot } from "./MemoryReports";
 import { Loading, Notice, Panel, SettingRow, StatStrip, Switch } from "./ui";
 
 type Memory = NonNullable<ReturnType<typeof useMemoryQuery>["data"]>;
@@ -146,6 +147,8 @@ export function RepositoryMemory({
             />
           )}
           <MemoryFindings repositoryId={repositoryId} />
+          <MemorySnapshot repositoryId={repositoryId} fullName={fullName} />
+          <MemoryRewind repositoryId={repositoryId} fullName={fullName} />
         </>
       )}
 

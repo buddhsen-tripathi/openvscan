@@ -19,6 +19,7 @@ import {
   startManualRun,
   updateRepositorySettings,
 } from "@/lib/github-server";
+import { getMemoryRewind, getMemorySnapshot } from "@/lib/memory-server";
 import { cancelActiveRunsForPr } from "@/lib/runs";
 import { cancelRun, getRun, listRuns, rerun } from "@/lib/server";
 import { listSkills } from "@/lib/skills-server";
@@ -67,7 +68,7 @@ function buildServer(userId: string): McpServer {
     { name: "openvscan", version: "1.0.0" },
     {
       instructions:
-        "OpenVScan reviews GitHub pull requests for security issues. A review (run) has findings from Trivy, Opengrep, Gitleaks and an AI reviewer. Use list_reviews or list_repositories to find ids, get_review for findings with their fixes, and start_review or rerun_review to scan again.",
+        "OpenVScan reviews GitHub pull requests for security issues. A review (run) has findings from Trivy, Opengrep, Gitleaks and an AI reviewer. Use list_reviews or list_repositories to find ids, get_review for findings with their fixes, and start_review or rerun_review to scan again. With repository memory on, get_memory_snapshot gives the repository's confirmed security conventions and fix history, and get_memory_rewind sums up a period.",
     },
   );
   const as = <T>(fn: () => Promise<T>) => runAsUser(userId, fn);
@@ -476,6 +477,74 @@ function buildServer(userId: string): McpServer {
           },
         });
         return json({ id: updated?.id, updated: true });
+      }),
+  );
+
+  const text = (value: string) => ({
+    content: [{ type: "text" as const, text: value }],
+  });
+  const format = z
+    .enum(["markdown", "json"])
+    .default("markdown")
+    .describe("Markdown to read, JSON for the structured data");
+
+  server.registerTool(
+    "get_memory_snapshot",
+    {
+      title: "Get repository memory snapshot",
+      description:
+        "What OpenVScan's repository memory holds: maintainer-confirmed security conventions and architecture notes, recurring patterns, verified fixes (with pull request and commit links) and where findings are open. Context for working on the repository, not policy. Needs memory turned on for the repository.",
+      inputSchema: {
+        repository: z.string().describe("Repository id or owner/name"),
+        as_of: z.iso
+          .date()
+          .optional()
+          .describe("A past date (YYYY-MM-DD); omit for now"),
+        format,
+      },
+      annotations: { readOnlyHint: true },
+    },
+    ({ repository, as_of, format }) =>
+      tool(async () => {
+        const repo = await resolveRepository(userId, repository);
+        const r = await getMemorySnapshot({
+          data: {
+            repositoryId: repo.id,
+            asOf: as_of ? `${as_of}T23:59:59.999Z` : undefined,
+          },
+        });
+        return format === "json" ? json(r.snapshot) : text(r.markdown);
+      }),
+  );
+
+  server.registerTool(
+    "get_memory_rewind",
+    {
+      title: "Get repository memory rewind",
+      description:
+        "What OpenVScan's reviews of a repository saw over a period (at most a year): pull requests reviewed, new findings by severity and area, fixes verified by a merge versus marked by a maintainer, findings that came back, and caveats such as incomplete coverage. Counted from memory's records; nothing per person.",
+      inputSchema: {
+        repository: z.string().describe("Repository id or owner/name"),
+        from: z.iso.date().describe("First day (YYYY-MM-DD)"),
+        to: z.iso
+          .date()
+          .optional()
+          .describe("Last day (YYYY-MM-DD); omit for today"),
+        format,
+      },
+      annotations: { readOnlyHint: true },
+    },
+    ({ repository, from, to, format }) =>
+      tool(async () => {
+        const repo = await resolveRepository(userId, repository);
+        const r = await getMemoryRewind({
+          data: {
+            repositoryId: repo.id,
+            from: `${from}T00:00:00.000Z`,
+            to: to ? `${to}T23:59:59.999Z` : new Date().toISOString(),
+          },
+        });
+        return format === "json" ? json(r.rewind) : text(r.markdown);
       }),
   );
 

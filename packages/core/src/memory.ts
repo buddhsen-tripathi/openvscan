@@ -125,6 +125,11 @@ export const MEMORY_LIMITS = {
   learnBatch: 50,
   /** Tries to read one pull request before it's given up on. */
   extractionAttempts: 3,
+  /** Longest period one rewind covers. */
+  rewindDays: 366,
+  /** Observations a snapshot lists per kind, newest first; the rest are counted. */
+  snapshotNotes: 200,
+  snapshotFixes: 50,
 } as const;
 
 /* ------------------------------ Extraction ------------------------------- */

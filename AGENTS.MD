@@ -25,7 +25,7 @@ It is self-hostable and also offered as a hosted cloud, like PostHog. Scope is
 | Engine Worker `openvscan-engine` | `engine/` | `EngineApi` RPC entrypoint, `ReviewWorkflow` (Cloudflare Workflow), `ScanSandbox` (Durable Object + Container), `Outbound` (egress policy proxy). Owns every write to a run after creation. |
 | `@openvscan/core` | `packages/core` | Enums (statuses, phases, severities, scanners, credential kinds), review policy (`policy.ts`: triggers, models, focus presets, path globs, PR commands), severity helpers, agent review zod schema, AES-GCM `sealSecret`/`openSecret`, Codex `auth.json` parsing (`codex.ts`), review skills (`skills.ts` normalisation/frontmatter/URL rules, `skill-import.ts`, `builtin-skills.ts`), `EngineRpc` interface. |
 | `@openvscan/db` | `packages/db` | Drizzle `sqlite-core` schema + D1 migrations (shared by both Workers). |
-| `@openvscan/memory` | `packages/memory` | Repository memory (opt-in per repo): `record.ts` (`recordReview`, `recordPullRequestClosed`, `setMemoryEnabled`, `memoryStatus`, `deleteMemory`), `items.ts` (observations: engine fixes/patterns, `actOnItem`, `addObservation`, `actOnFinding`, sweeps, staleness), `extraction.ts` (`requestExtraction`, `saveExtraction`); pure rules in `logic.ts` (`collapseRunFindings`, `fixedByMerge`, `coveragePeriods`, `recurringPatterns`, `validateProposals`). Used by both Workers. |
+| `@openvscan/memory` | `packages/memory` | Repository memory (opt-in per repo): `record.ts` (`recordReview`, `recordPullRequestClosed`, `setMemoryEnabled`, `memoryStatus`, `deleteMemory`), `items.ts` (observations: engine fixes/patterns, `actOnItem`, `addObservation`, `actOnFinding`, sweeps, staleness), `extraction.ts` (`requestExtraction`, `saveExtraction`), `snapshot.ts` / `rewind.ts` (read-only reports + Markdown); pure rules in `logic.ts` (`collapseRunFindings`, `fixedByMerge`, `coveragePeriods`, `recurringPatterns`, `validateProposals`). Used by both Workers. |
 | `@openvscan/github` | `packages/github` | Octokit App auth, webhook verify, scoped read-only tokens, check runs, reviews, summary comment upsert. Only this package imports octokit. |
 
 All packages are **source-only** (exports point at `src/index.ts`); there is no
@@ -273,6 +273,21 @@ OWNER/MEMBER/COLLABORATOR with push, or a bot) get scanners only, with
     re-derives patterns); web webhook on `pull_request.closed` (fixes,
     remediation items, stale items via the final run's R2 `files.json`).
     Each is one D1 batch (a transaction) guarded by the journal key.
+  - Reports (read-only, no model; Memory tab, `getMemorySnapshot` /
+    `getMemoryRewind`, MCP `get_memory_snapshot` / `get_memory_rewind`):
+    `buildSnapshot` lists verified notes by type (caps
+    `snapshotNotes`/`snapshotFixes`), stale ones as "needs a look", each
+    with its basis (engine / maintainer / agent proposal a maintainer
+    confirmed) and evidence links, plus open findings by `componentOf`. An
+    `asOf` date drops later items, versions (v1 counts from `first_seen_at`,
+    since an import writes it later), evidence and findings; a fix that came
+    back counts as fixed unless a run by `asOf` reported it after the fix;
+    statuses are today's. `buildRewind` (≤ `rewindDays`) counts from the
+    journal (`review_completed` runs vs distinct PRs, `pr_merged.fixed`),
+    `memory_finding` (new by `first_seen_at`, verdicts by `human_verdict_at`,
+    AI-only dismissals) and `memory_feedback`; coverage = on-periods ∪
+    import windows since the last `memory_cleared`; caveats for gaps,
+    differing scanners, AI failures, unverifiable merges. Nothing per person.
 - `integer({ mode: "timestamp" })` stores epoch **seconds**.
 - Read every generated migration. For a changed default or constraint,
   drizzle-kit rebuilds the table (`DROP TABLE` + rename). D1 ignores

@@ -84,6 +84,27 @@ The prompt fences the notes and tells the agent they are context: never a reason
 
 Each review's log says how many notes it got. Which observations (and which versions) a review saw is journaled, without their text. Turning memory off stops this at once, from the next review. If memory can't be read, the review runs without it.
 
+## Snapshot
+
+The **Snapshot** panel in the **Memory** tab sums up what memory holds: security conventions and architecture notes in use, recurring patterns, recent fixes, where findings are open (by area, with the highest severity), what's been fixed and what came back, and the observations that need a look. Each observation says what it rests on: established by OpenVScan from its own records, written by a maintainer, or proposed by the agent and confirmed by a maintainer, with links to the pull requests, commits and lines it cites.
+
+Download it as Markdown, for your team or a coding agent, or as JSON. Pick a past date to see it as it stood then: observations, edits, evidence and findings recorded later are left out. Observation statuses are today's, since their changes aren't versioned. The snapshot uses no AI and, like the rest of memory, is context, not policy. It never changes a file in your repository.
+
+## Rewind
+
+The **Rewind** panel sums up a period, at most a year: the last 30 or 90 days, a year, or dates you pick. Every number comes from memory's records, without AI, and says what it counts:
+
+- **Pull requests reviewed** (distinct pull requests with a completed review) against completed runs, and branch runs apart.
+- **New findings**, by fingerprint: by severity, source and area, how many sat on lines a pull request changed, and how many are still open.
+- **Fixed**: findings a merge fixed as OpenVScan verified it, kept apart from findings a maintainer marked fixed.
+- **Came back**: findings reported again after a fix.
+- **Verdicts**: a maintainer's false positives and confirmations, kept apart from the AI's dismissals no maintainer has ruled on.
+- **Observations** recorded, confirmed, corrected, rejected and archived, and the recurring patterns the period's new findings match.
+
+It lists what to keep in mind reading it: the share of the period memory holds data for, scanners that didn't run in every review, failed AI reviews and merges whose fixes couldn't be checked. Nothing is broken down by person. Download it as Markdown or JSON.
+
+Both are also available to coding agents through the [MCP server](/docs/mcp) (`get_memory_snapshot`, `get_memory_rewind`).
+
 ## Coverage
 
 Turning memory on imports the repository's reviews from the past year that OpenVScan already stored (up to 5,000, the most recent first), together with the merges between them. They're replayed in order through the same rules as live recording, so fixes, findings that came back and recurring patterns show up straight away. The import uses no AI and nothing beyond OpenVScan's own records; it runs in the background and the **Memory** tab says when it's done.

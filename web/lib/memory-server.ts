@@ -13,6 +13,8 @@ import {
   actOnFinding,
   actOnItem,
   addObservation,
+  buildRewind,
+  buildSnapshot,
   deleteMemory,
   extractablePullRequests,
   isMemoryEnabled,
@@ -23,11 +25,14 @@ import {
   MemoryInputError,
   MemoryItemConflictError,
   MemoryNotFoundError,
+  MemoryRangeError,
   memoryStatus,
   queueLearnBacklog,
   requestExtraction,
+  rewindMarkdown,
   setAutoLearn,
   setMemoryEnabled,
+  snapshotMarkdown,
 } from "@openvscan/memory";
 import { createServerFn } from "@tanstack/react-start";
 import { and, eq } from "drizzle-orm";
@@ -67,6 +72,7 @@ const KNOWN_ERRORS = [
   MemoryNotFoundError,
   MemoryInputError,
   MemoryExtractionError,
+  MemoryRangeError,
 ];
 
 /** Known failures cross the server-function boundary as plain messages. */
@@ -407,4 +413,47 @@ export const setMemoryAutoLearn = createServerFn({ method: "POST" })
         expectedRevision: data.revision,
       }),
     );
+  });
+
+/* --------------------------- Snapshot and rewind -------------------------- */
+
+/** An ISO date string, checked; converted to a Date in the handler. */
+const isoDate = (v: unknown): string | undefined => {
+  if (typeof v !== "string" || !v) return undefined;
+  if (Number.isNaN(new Date(v).getTime())) throw new Error("Invalid date");
+  return v;
+};
+
+/** What memory holds now, or as of a past date, with a Markdown export. */
+export const getMemorySnapshot = createServerFn({ method: "GET" })
+  .validator((d: { repositoryId: string; asOf?: string }) => ({
+    repositoryId: repoId(d?.repositoryId),
+    asOf: isoDate(d?.asOf),
+  }))
+  .handler(async ({ data }) => {
+    const snapshot = await buildSnapshot(
+      getDb(),
+      await ownedRepositoryId(data.repositoryId),
+      { asOf: data.asOf ? new Date(data.asOf) : undefined },
+    );
+    return { snapshot, markdown: snapshotMarkdown(snapshot) };
+  });
+
+/** What reviews saw between two dates, counted from memory's records. */
+export const getMemoryRewind = createServerFn({ method: "GET" })
+  .validator((d: { repositoryId: string; from: string; to: string }) => {
+    const from = isoDate(d?.from);
+    const to = isoDate(d?.to);
+    if (!from || !to) throw new Error("Pick a date range");
+    return { repositoryId: repoId(d.repositoryId), from, to };
+  })
+  .handler(async ({ data }) => {
+    const repositoryId = await ownedRepositoryId(data.repositoryId);
+    const rewind = await plain(() =>
+      buildRewind(getDb(), repositoryId, {
+        from: new Date(data.from),
+        to: new Date(data.to),
+      }),
+    );
+    return { rewind, markdown: rewindMarkdown(rewind) };
   });

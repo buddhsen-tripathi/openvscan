@@ -28,6 +28,8 @@ import {
   getMemory,
   getMemoryFindings,
   getMemoryItems,
+  getMemoryRewind,
+  getMemorySnapshot,
   getMemorySources,
   learnBacklog,
   learnFromPullRequest,
@@ -73,6 +75,10 @@ export const queryKeys = {
     ["memory", repositoryId, "findings"] as const,
   memorySources: (repositoryId: string) =>
     ["memory", repositoryId, "sources"] as const,
+  memorySnapshot: (repositoryId: string, asOf: string | null) =>
+    ["memory", repositoryId, "snapshot", asOf] as const,
+  memoryRewind: (repositoryId: string, from: string, to: string) =>
+    ["memory", repositoryId, "rewind", from, to] as const,
   github: ["github"] as const,
   connectableRepos: ["github", "connectable"] as const,
   repositories: ["repositories"] as const,
@@ -255,6 +261,43 @@ export function useMemoryFindingsQuery(repositoryId: string, enabled = true) {
     queryKey: queryKeys.memoryFindings(repositoryId),
     queryFn: () => getMemoryFindings({ data: repositoryId }),
     enabled,
+  });
+}
+
+/** `asOf`: a past date (ISO), or null for now. */
+export function useMemorySnapshotQuery(
+  repositoryId: string,
+  asOf: string | null,
+  enabled = true,
+) {
+  return useQuery({
+    queryKey: queryKeys.memorySnapshot(repositoryId, asOf),
+    queryFn: () =>
+      getMemorySnapshot({ data: { repositoryId, asOf: asOf ?? undefined } }),
+    enabled,
+  });
+}
+
+export function useMemoryRewindQuery(
+  repositoryId: string,
+  range: { from: string; to: string } | null,
+) {
+  return useQuery({
+    queryKey: queryKeys.memoryRewind(
+      repositoryId,
+      range?.from ?? "",
+      range?.to ?? "",
+    ),
+    queryFn: () =>
+      getMemoryRewind({
+        data: {
+          repositoryId,
+          from: range?.from ?? "",
+          to: range?.to ?? "",
+        },
+      }),
+    enabled: Boolean(range),
+    retry: false,
   });
 }
 

@@ -5,3 +5,5 @@ export * from "./items";
 export * from "./logic";
 export * from "./record";
 export * from "./retrieve";
+export * from "./rewind";
+export * from "./snapshot";
