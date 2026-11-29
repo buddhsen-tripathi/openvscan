@@ -3,6 +3,7 @@ import {
   type FindingSource,
   MEMORY_LIMITS,
   type MemoryFindingVerdict,
+  type MemoryItemType,
   type MemoryProposalObservation,
   matchesPath,
   normalizeSkillLine,
@@ -185,13 +186,15 @@ export const PATTERN_MIN_PRS = 2;
 
 /**
  * The same class of finding, introduced by different pull requests in one
- * area. Only findings a pull request's own changes introduced count, and
- * none a maintainer or the AI called a false positive.
+ * area. Only scanner findings a pull request's own changes introduced
+ * count, and none a maintainer or the AI called a false positive.
  */
 export function recurringPatterns(findings: readonly HistoryFinding[]): RecurringPattern[] {
   const groups = new Map<string, HistoryFinding[]>();
   for (const f of findings) {
     if (f.introducedPrNumber == null) continue;
+    // Scanner findings only: an AI finding's text came from a model reading PR code.
+    if (f.source === "ai") continue;
     if (f.humanVerdict === "false_positive" || f.aiVerdict === "false_positive") continue;
     const key = patternKey(f);
     if (!key) continue;
@@ -346,4 +349,79 @@ export function validateProposals(
     });
   });
   return { accepted, rejected };
+}
+
+/* ------------------------------- Retrieval ------------------------------- */
+
+/** A verified observation, as retrieval sees it. */
+export interface NoteCandidate {
+  id: string;
+  version: number;
+  type: MemoryItemType;
+  statement: string;
+  scopePaths: string[];
+  tags: string[];
+  lastVerifiedAt: Date | null;
+}
+
+export interface SelectedNote extends NoteCandidate {
+  /** Why it was picked, for the agent and the log. */
+  reason: "finding" | "path" | "repository";
+}
+
+/** Higher first: what a reviewer of new code most needs. */
+const TYPE_WEIGHT: Record<MemoryItemType, number> = {
+  recurring_pattern: 4,
+  convention: 3,
+  architecture: 2,
+  remediation: 1,
+};
+
+/**
+ * The observations one review gets, deterministically: an observation is
+ * relevant when it concerns a rule or CWE among the review's findings, or
+ * its scope covers a changed file; repository-wide ones fill what's left.
+ * Within the note and character budgets, most relevant first.
+ */
+export function selectNotes(
+  notes: readonly NoteCandidate[],
+  ctx: { changedPaths: readonly string[]; findingTags: ReadonlySet<string> },
+  limits: { notes: number; chars: number } = { notes: MEMORY_LIMITS.reviewNotes, chars: MEMORY_LIMITS.reviewChars },
+): SelectedNote[] {
+  const scored = notes.flatMap((n): (SelectedNote & { score: number })[] => {
+    const byFinding = n.tags.some((t) => ctx.findingTags.has(t.toUpperCase()));
+    const byPath = n.scopePaths.length > 0 && ctx.changedPaths.some((p) => matchesPath(p, n.scopePaths));
+    const repoWide = n.scopePaths.length === 0;
+    // A fix elsewhere in the codebase says nothing about this change.
+    if (!byFinding && !byPath && (!repoWide || n.type === "remediation")) return [];
+    const reason = byFinding ? "finding" : byPath ? "path" : "repository";
+    const score = (byFinding ? 20 : 0) + (byPath ? 10 : 0) + TYPE_WEIGHT[n.type];
+    return [{ ...n, reason, score }];
+  });
+  scored.sort(
+    (a, b) =>
+      b.score - a.score ||
+      (b.lastVerifiedAt?.getTime() ?? 0) - (a.lastVerifiedAt?.getTime() ?? 0) ||
+      a.id.localeCompare(b.id),
+  );
+  const out: SelectedNote[] = [];
+  let chars = 0;
+  for (const { score: _, ...n } of scored) {
+    if (out.length >= limits.notes) break;
+    const size = n.statement.length + n.scopePaths.join(", ").length + 40;
+    if (chars + size > limits.chars) continue;
+    chars += size;
+    out.push(n);
+  }
+  return out;
+}
+
+/** Tags a review's findings contribute: their CWEs and rule ids, as items store them. */
+export function findingTags(findings: readonly { ruleId: string | null; cwe: string | null }[]): Set<string> {
+  const out = new Set<string>();
+  for (const f of findings) {
+    if (f.cwe) out.add(f.cwe.toUpperCase());
+    if (f.ruleId) out.add(f.ruleId.toUpperCase());
+  }
+  return out;
 }

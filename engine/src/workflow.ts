@@ -1,4 +1,4 @@
-import { type ChangedFile, recordReview } from "@openvscan/memory";
+import { type ChangedFile, type ReviewContext, recordReview, retrieveForReview } from "@openvscan/memory";
 import {
   AGENT_INFO,
   type AgentProvider,
@@ -100,6 +100,7 @@ interface ReviewParams {
 /** Everything the pipeline needs, loaded once (step results are durable). */
 interface RunContext {
   runId: string;
+  repositoryId: string;
   userId: string;
   /** `user_daytona`: checkout and scanners run in the repository owner's Daytona account. */
   sandbox: "user_daytona" | null;
@@ -356,6 +357,7 @@ async function loadContext(db: Db, runId: string): Promise<RunContext | null> {
   const repo = run.repository;
   return {
     runId,
+    repositoryId: repo.id,
     userId: repo.userId,
     sandbox: run.sandbox ?? null,
     installationId: repo.installation.installationId,
@@ -681,17 +683,22 @@ async function startAgent(
   const ordered = findings
     .sort((a, b) => Number(b.inDiff) - Number(a.inDiff) || severityRank(a.severity) - severityRank(b.severity))
     .slice(0, 200);
-  const findingsJson = ordered.map((f) => ({
-    id: f.id,
-    source: f.source,
-    ruleId: f.ruleId,
-    severity: f.severity,
-    title: f.title,
-    file: f.filePath,
-    line: f.startLine,
-    inDiff: f.inDiff,
-    description: f.description.slice(0, 1500),
-  }));
+  const memory = await loadReviewMemory(db, c, diffInfo, ordered);
+  const findingsJson = ordered.map((f) => {
+    const history = memory?.history.get(f.fingerprint);
+    return {
+      id: f.id,
+      source: f.source,
+      ruleId: f.ruleId,
+      severity: f.severity,
+      title: f.title,
+      file: f.filePath,
+      line: f.startLine,
+      inDiff: f.inDiff,
+      description: f.description.slice(0, 1500),
+      ...(history ? { history } : {}),
+    };
+  });
 
   const diffText = c.isPr ? await (await env.ARTIFACTS.get(`runs/${c.runId}/pr.diff`))?.text() : null;
   await sb.writeText(DIFF_PATH, diffText ?? "(no pull request diff: manual branch review)\n");
@@ -716,6 +723,8 @@ async function startAgent(
       focus: c.focus,
       ignorePaths: c.ignorePaths,
       skills: skillFiles.listed,
+      notes: memory?.notes ?? [],
+      findingHistory: Boolean(memory?.history.size),
     }),
   );
 
@@ -736,6 +745,39 @@ async function startAgent(
     `AI review started with ${AGENT_INFO[provider].label} (${CREDENTIAL_INFO[kind].label}), ${findingsJson.length} scanner finding(s) to triage`,
   );
   return { ok: true, findingIds: ordered.map((f) => f.id) };
+}
+
+/**
+ * Repository memory for the agent, when the repository keeps one. Optional
+ * like the rest of memory: a failure is logged and the review goes on
+ * without it.
+ */
+async function loadReviewMemory(
+  db: Db,
+  c: RunContext,
+  diffInfo: DiffInfo | null,
+  findings: { fingerprint: string; ruleId: string | null; cwe: string | null }[],
+): Promise<ReviewContext | null> {
+  try {
+    const memory = await retrieveForReview(db, {
+      repositoryId: c.repositoryId,
+      runId: c.runId,
+      changedPaths: diffInfo?.changedFiles ?? [],
+      findings,
+    });
+    if (memory && (memory.notes.length || memory.history.size)) {
+      await logRun(
+        db,
+        c.runId,
+        "info",
+        `Repository memory: ${memory.notes.length} note(s) and the history of ${memory.history.size} finding(s) given to the AI`,
+      );
+    }
+    return memory;
+  } catch (err) {
+    await logRun(db, c.runId, "warn", `Repository memory was left out of the AI review: ${errMsg(err)}`);
+    return null;
+  }
 }
 
 /**

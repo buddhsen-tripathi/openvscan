@@ -5,7 +5,10 @@ import {
   componentOf,
   coveragePeriods,
   fixedByMerge,
+  findingTags,
   type HistoryFinding,
+  type NoteCandidate,
+  selectNotes,
   MEMORY_FINDINGS_PER_RUN,
   recurringPatterns,
   removedPaths,
@@ -142,6 +145,10 @@ describe("recurringPatterns", () => {
     expect(out[0]).toMatchObject({ dedupeKey: "pattern:opengrep:sqli:apps/api", prNumbers: [1, 2], fingerprints: ["1", "2", "4"] });
   });
 
+  it("ignores AI findings", () => {
+    expect(recurringPatterns([h({ source: "ai" }), h({ fingerprint: "2", introducedPrNumber: 2, source: "ai" })])).toEqual([]);
+  });
+
   it("prefers the CWE as the class", () => {
     const out = recurringPatterns([h({ cwe: "cwe-89" }), h({ fingerprint: "2", introducedPrNumber: 2, ruleId: "other", cwe: "CWE-89" })]);
     expect(out[0]?.key).toBe("CWE-89");
@@ -198,5 +205,44 @@ describe("validateProposals", () => {
     expect(cleanRepoPath("/workspace/repo/src/a.ts")).toBe("src/a.ts");
     expect(cleanRepoPath("/etc/passwd")).toBeNull();
     expect(cleanRepoPath("a b.ts")).toBeNull();
+  });
+});
+
+describe("selectNotes", () => {
+  const n = (over: Partial<NoteCandidate>): NoteCandidate => ({
+    id: "n",
+    version: 1,
+    type: "convention",
+    statement: "Queries are scoped by tenant.",
+    scopePaths: [],
+    tags: [],
+    lastVerifiedAt: new Date("2026-11-01T00:00:00Z"),
+    ...over,
+  });
+  const ctx = { changedPaths: ["src/api/orders.ts"], findingTags: findingTags([{ ruleId: "sqli", cwe: "cwe-89" }]) };
+
+  it("ranks by finding, then path, then repository-wide, and skips the irrelevant", () => {
+    const out = selectNotes(
+      [
+        n({ id: "wide" }),
+        n({ id: "path", scopePaths: ["src/api/**"] }),
+        n({ id: "finding", type: "recurring_pattern", tags: ["CWE-89"], scopePaths: ["lib/**"] }),
+        n({ id: "elsewhere", scopePaths: ["web/**"] }),
+        n({ id: "old-fix", type: "remediation" }),
+      ],
+      ctx,
+    );
+    expect(out.map((x) => [x.id, x.reason])).toEqual([
+      ["finding", "finding"],
+      ["path", "path"],
+      ["wide", "repository"],
+    ]);
+  });
+
+  it("keeps within the note and character budgets", () => {
+    const many = Array.from({ length: 12 }, (_, i) => n({ id: `n${i}`, scopePaths: ["src/**"] }));
+    expect(selectNotes(many, ctx)).toHaveLength(8);
+    const long = [n({ id: "big", statement: "x".repeat(300) }), n({ id: "small" })];
+    expect(selectNotes(long, ctx, { notes: 8, chars: 200 }).map((x) => x.id)).toEqual(["small"]);
   });
 });

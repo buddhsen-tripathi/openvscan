@@ -94,7 +94,7 @@ export function MemoryObservations({
   return (
     <Panel
       title="Observations"
-      description="What a reviewer will be told about this codebase. Only entries in use ever reach one."
+      description="Notes the AI reviewer gets when they concern a change: up to 8 per review. Only entries in use are ever given."
       actions={
         !adding && (
           <Button size="sm" variant="outline" onClick={() => setAdding(true)}>

@@ -12,6 +12,8 @@ export const MEMORY_EVENT_TYPES = [
   "memory_cleared",
   "memory_disabled",
   "review_completed",
+  /** What memory gave a review's AI agent: item ids and versions, never text. */
+  "review_context",
   "pr_merged",
   "pr_closed",
 ] as const;
@@ -111,6 +113,9 @@ export const MEMORY_LIMITS = {
   verifiedTtlDays: 365,
   /** Fixes recorded as observations per merged pull request (most severe first). */
   remediationsPerMerge: 10,
+  /** Verified observations one review's agent gets, and their total text (~2,000 tokens). */
+  reviewNotes: 8,
+  reviewChars: 8000,
 } as const;
 
 /* ------------------------------ Extraction ------------------------------- */

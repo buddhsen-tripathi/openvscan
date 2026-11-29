@@ -47,7 +47,8 @@ engine ReviewWorkflow (id = runId), each step durable + retried:
     (egress = spec.egress; raw → R2;
     parsed → finding)
   → ai:start (decrypt credential, write PROMPT.md + findings + review
-              skills, egress = agent, start agent as a detached task)
+              skills + repository memory, egress = agent, start agent as a
+              detached task)
   → ai:wait:i / ai:poll:i (sleep 30s, poll, honour cancel)  ×≤50
   → ai:collect (lock egress, validate review.json, apply triage, add AI findings)
     (an AI error → ai:failed: lock egress, record ai_error, keep going)
@@ -216,8 +217,8 @@ OWNER/MEMBER/COLLABORATOR with push, or a bot) get scanners only, with
 - `memory.ts` (repository memory, all keyed by `repository_id`, cascade):
   - `memory_settings`: `enabled` (default off) and `revision` for
     compare-and-set toggles.
-  - `memory_event`: append-only journal (`memory_enabled/disabled`,
-    `review_completed`, `pr_merged`, `pr_closed`); unique
+  - `memory_event`: append-only journal (`memory_enabled/disabled/cleared`,
+    `review_completed`, `review_context`, `pr_merged`, `pr_closed`); unique
     `(repository_id, idempotency_key)` makes replays no-ops.
   - `memory_finding`: one row per finding fingerprint: first/last seen,
     `run_count`, `pr_numbers`, `status` open/resolved, `recurrences`,
@@ -245,6 +246,15 @@ OWNER/MEMBER/COLLABORATOR with push, or a bot) get scanners only, with
     keeps what `validateProposals` passes (evidence in changed files; no
     links, directives or credentials; ≤5) as candidates. Raw output is not
     kept.
+  - Retrieval (`retrieve.ts`, at `ai:start` via `loadReviewMemory`): only
+    when enabled; `selectNotes` (deterministic: finding rule/CWE tag >
+    scope path covers a changed file > repo-wide; no remote remediations;
+    ≤8 notes / 8000 chars) over `verified` items, plus per-fingerprint
+    `history` (maintainer verdict, fixed before and back) on the findings
+    JSON. PROMPT.md fences notes in `<repository_memory>` as context that
+    never decides a finding. Journaled as `review_context` (`context:<runId>`,
+    ids + versions only). Errors are logged; the review goes on without it.
+    Recurring patterns use scanner findings only (no AI text).
   - Writes: engine step `memory:record` after `publish` (errors are logged,
     never fail the run; also sweeps expired candidates/verified notes and
     re-derives patterns); web webhook on `pull_request.closed` (fixes,
