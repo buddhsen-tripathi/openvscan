@@ -173,4 +173,13 @@ describe("buildAnnotations", () => {
     const [a] = buildAnnotations([f({})], ctx);
     expect(a).toMatchObject({ path: "app/db.py", start_line: 9, end_line: 9, annotation_level: "failure" });
   });
+  it("puts a file-level finding on line 1 only when the file is still in the pull request", () => {
+    const fileLevel = f({ startLine: null, endLine: null });
+    expect(buildAnnotations([fileLevel], ctx)).toHaveLength(0);
+    const diff = buildDiffMap([{ filename: "app/db.py", status: "added", patch: "@@ -0,0 +1 @@\n+FROM node:22" }]);
+    const [a] = buildAnnotations([fileLevel], ctx, diff);
+    expect(a).toMatchObject({ path: "app/db.py", start_line: 1, end_line: 1 });
+    const removed = { "app/db.py": { ...diff["app/db.py"], status: "removed" } };
+    expect(buildAnnotations([fileLevel], ctx, removed)).toHaveLength(0);
+  });
 });

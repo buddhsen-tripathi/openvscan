@@ -8,6 +8,7 @@ import {
   type FailThreshold,
   fitSkillsToBudget,
   isBuiltinSkillId,
+  isDismissed,
   isRelevant,
   matchesPath,
   meetsThreshold,
@@ -454,7 +455,10 @@ function isSafeRef(ref: string): boolean {
   return /^[\w./-]{1,200}$/.test(ref) && !ref.startsWith("-") && !ref.includes("..");
 }
 
-async function checkout(env: Env, sb: Box, c: RunContext): Promise<void> {
+/** What a checkout needs: a review's context, or a repository's default branch for memory. */
+export type CheckoutTarget = Pick<RunContext, "installationId" | "owner" | "repo" | "fullName" | "headSha" | "isPr" | "baseRef">;
+
+export async function checkout(env: Env, sb: Box, c: CheckoutTarget): Promise<void> {
   await sb.start();
   const creds = { ...appCreds(env), installationId: c.installationId };
   if (sb.backend === "daytona") {
@@ -933,12 +937,18 @@ async function collectAgent(
   await insertFindings(db, aiRows);
 
   await updateRun(db, c.runId, { aiSummary: review.summary, aiRisk: review.risk, aiError: null });
-  const dismissed = review.triage.filter((t) => allowed.has(t.id) && t.verdict === "false_positive").length;
+  // Count what the gate accepts: the AI can't dismiss some findings (isDismissed).
+  const marked = await db
+    .select({ source: schema.finding.source, ruleId: schema.finding.ruleId, aiVerdict: schema.finding.aiVerdict })
+    .from(schema.finding)
+    .where(and(eq(schema.finding.runId, c.runId), eq(schema.finding.aiVerdict, "false_positive")));
+  const dismissed = marked.filter((f) => f.source !== "ai" && isDismissed(f)).length;
+  const refused = marked.filter((f) => f.source !== "ai").length - dismissed;
   await logRun(
     db,
     c.runId,
     "info",
-    `AI review done: risk ${review.risk}, ${kept.length} new finding(s)${filtered ? ` (${filtered} low-confidence or out-of-scope dropped)` : ""}, ${dismissed} false positive(s) dismissed`,
+    `AI review done: risk ${review.risk}, ${kept.length} new finding(s)${filtered ? ` (${filtered} low-confidence or out-of-scope dropped)` : ""}, ${dismissed} false positive(s) dismissed${refused ? ` (${refused} more it may not dismiss)` : ""}`,
   );
   return { ok: true };
 }
@@ -978,6 +988,7 @@ async function publish(
   };
   const conclusion = decideConclusion(findings, rctx);
   const gh = githubFor(env, c.installationId);
+  const diff = c.isPr ? await loadDiffMap(env, c.runId) : null;
 
   if (checkRunId) {
     const out = buildCheckOutput(findings, conclusion, rctx);
@@ -987,7 +998,7 @@ async function publish(
       checkRunId,
       conclusion: conclusion === "fail" ? "failure" : conclusion === "pass" ? "success" : "neutral",
       ...out,
-      annotations: buildAnnotations(findings, rctx),
+      annotations: buildAnnotations(findings, rctx, diff),
     });
   }
 
@@ -1009,7 +1020,6 @@ async function publish(
       for (const p of prev) seen.add(p.fingerprint);
     }
 
-    const diff = await loadDiffMap(env, c.runId);
     const { comments, fingerprints } = buildInlineComments(findings, diff, seen);
     // Idempotent on step retry: the review id is saved as soon as it posts.
     reviewId = run?.reviewId ?? null;
