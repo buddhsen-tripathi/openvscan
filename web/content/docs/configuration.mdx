@@ -20,7 +20,7 @@ The web Worker is `openvscan-web`, configured in `web/wrangler.jsonc`.
 | `GITHUB_WEBHOOK_SECRET` | Yes | The App's webhook secret. Without it, every webhook delivery is rejected with `401`. | Output of `openssl rand -hex 32` |
 | `GITHUB_CLIENT_ID` | Yes | The App's OAuth client ID. Users link their GitHub account through it. | `Iv23li...` |
 | `GITHUB_CLIENT_SECRET` | Yes | The App's OAuth client secret. | Generated under **Client secrets** on the App |
-| `FREE_REVIEWS_PER_WEEK` | No | Limits each account to this many reviews per rolling 7 days, counted over the repositories it connected. Reviews that run in a user's own Daytona account don't count. Leave it unset for no limit. See [Review limit](#review-limit). | `5` |
+| `FREE_REVIEWS_PER_WEEK` | No | Limits each account to this many reviews per rolling 7 days (an account's own `review_limit` overrides it), counted over the repositories it connected. Reviews that run in a user's own Daytona account don't count. Leave it unset for no limit. See [Review limit](#review-limit). | `5` |
 
 Without `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET`, users can sign in but cannot link GitHub, and connecting an installation needs a linked GitHub account. See [Linking GitHub](/docs/github-app#linking-github).
 
@@ -59,6 +59,15 @@ A public deployment can cap how many reviews each account runs on its sandboxes.
 ```bash
 cd web && pnpm exec wrangler secret put FREE_REVIEWS_PER_WEEK
 ```
+
+That's the default for every account. To give one account a different number, set its `review_limit` in D1 (its id is the WorkOS user id); empty uses the default:
+
+```bash
+cd web && pnpm exec wrangler d1 execute openvscan --remote \
+  --command "UPDATE user SET review_limit = 20 WHERE email = 'someone@example.com'"
+```
+
+It applies from the next review, with no redeploy. Set it back to `NULL` to return the account to the default. An account's own number applies even when `FREE_REVIEWS_PER_WEEK` is unset.
 
 A review counts when it starts: a pull request push, a `@<app> review` comment, a re-run or a branch review. Once an account reaches the limit, new pull request pushes get a neutral **Weekly review limit reached** check and nothing runs, and the dashboard says when the next review frees up. A run already in progress is never cancelled by a refused one.
 
