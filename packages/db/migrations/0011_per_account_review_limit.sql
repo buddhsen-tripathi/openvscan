@@ -1,0 +1,1 @@
+ALTER TABLE `user` ADD `review_limit` integer;

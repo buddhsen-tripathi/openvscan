@@ -14,6 +14,12 @@ export const user = sqliteTable("user", {
     .default(false)
     .notNull(),
   image: text("image"),
+  /**
+   * Reviews per rolling 7 days on the deployment's own sandboxes. Null uses
+   * the deployment default (FREE_REVIEWS_PER_WEEK). Set by an operator in
+   * D1 to raise or lower one account's limit; sign-in never touches it.
+   */
+  reviewLimit: integer("review_limit"),
   createdAt: integer("created_at", { mode: "timestamp" })
     .$defaultFn(() => new Date())
     .notNull(),
