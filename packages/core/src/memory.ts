@@ -113,9 +113,9 @@ export const MEMORY_LIMITS = {
   verifiedTtlDays: 365,
   /** Fixes recorded as observations per merged pull request (most severe first). */
   remediationsPerMerge: 10,
-  /** Verified observations one review's agent gets, and their total text (~2,000 tokens). */
-  reviewNotes: 8,
-  reviewChars: 8000,
+  /** Verified observations one review's agent gets, and their total text (~5,000 tokens). */
+  reviewNotes: 40,
+  reviewChars: 20000,
 } as const;
 
 /* ------------------------------ Extraction ------------------------------- */

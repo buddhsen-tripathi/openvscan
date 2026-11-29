@@ -240,8 +240,8 @@ describe("selectNotes", () => {
   });
 
   it("keeps within the note and character budgets", () => {
-    const many = Array.from({ length: 12 }, (_, i) => n({ id: `n${i}`, scopePaths: ["src/**"] }));
-    expect(selectNotes(many, ctx)).toHaveLength(8);
+    const many = Array.from({ length: 45 }, (_, i) => n({ id: `n${i}`, scopePaths: ["src/**"] }));
+    expect(selectNotes(many, ctx)).toHaveLength(40);
     const long = [n({ id: "big", statement: "x".repeat(300) }), n({ id: "small" })];
     expect(selectNotes(long, ctx, { notes: 8, chars: 200 }).map((x) => x.id)).toEqual(["small"]);
   });

@@ -72,7 +72,7 @@ Proposals that pass wait under **To review** and reach no reviewer until you con
 
 When a repository with memory on gets an AI review, the agent is given:
 
-- **Up to 8 observations in use** (about 2,000 tokens), picked without AI: first those about a rule or CWE among the review's scanner findings, then those whose paths cover a changed file, then repository-wide conventions and architecture notes. A fix from elsewhere in the codebase is left out. Observations to review, needing a look or archived are never given.
+- **Up to 40 observations in use** (about 5,000 tokens), picked without AI: first those about a rule or CWE among the review's scanner findings, then those whose paths cover a changed file, then repository-wide conventions and architecture notes. A fix from elsewhere in the codebase is left out. Observations to review, needing a look or archived are never given.
 - **The history of the findings it triages**, where there is one: your verdict on the same finding, and whether it was fixed before and came back.
 
 The prompt fences the notes and tells the agent they are context: never a reason to skip, dismiss or downgrade a finding, and the code wins when they disagree. Memory doesn't change the scanners, severities or the gate (see [Results on GitHub](/docs/results-on-github)).
